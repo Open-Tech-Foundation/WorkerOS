@@ -37,9 +37,6 @@ jobs:
   browser-boot:
     name: Headless browser boot smoke test
     runs-on: ubuntu-latest
-    defaults:
-      run:
-        working-directory: packages/workeros-web
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -48,16 +45,20 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - name: Install wasm-pack
         run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
+      - name: Install tsr
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/tsr/main/install.sh | bash
+          echo "$HOME/.tsr/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
       - name: Build kernel wasm
-        run: npm run build:wasm:dev
+        run: tsr wasm:dev
       - name: Build codec wasm
-        run: npm run build:codec
+        run: tsr codec
       - name: Install JS deps
         run: npm install
       - name: Install Chromium
         run: npx playwright install --with-deps chromium
       - name: Headless boot test
-        run: npm test
+        run: tsr web#test

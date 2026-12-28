@@ -10,12 +10,6 @@
     "./global.css": "./app/global.css",
     "./app/*": "./app/*"
   },
-  "scripts": {
-    "dev": "otfw dev",
-    "build": "otfw build",
-    "serve": "otfw serve",
-    "build:runtime": "npm --prefix ../workeros-web run build:bundles && npm --prefix ../workeros-web run build:dist"
-  },
   "dependencies": {
     "@opentf/web": "0.20.0",
     "@opentf/workeros-web": "*"

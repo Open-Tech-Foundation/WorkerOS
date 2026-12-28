@@ -9,11 +9,7 @@
     ".": "./dist/index.js"
   },
   "scripts": {
-    "build:programs": "node tools/bundle.mjs",
-    "build:dist": "node tools/build-dist.mjs",
-    "build": "npm run build:programs && npm run build:dist",
-    "prepack": "npm run build",
-    "test": "node --test tools/*.test.js"
+    "prepack": "tsr workeros-coreutils#build"
   },
   "files": [
     "dist"

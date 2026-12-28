@@ -14,23 +14,6 @@
   "publishConfig": {
     "access": "public"
   },
-  "scripts": {
-    "build:wasm": "wasm-pack build wasm --target web --out-dir ../src/kernel-wasm --release --no-pack && rm -f src/kernel-wasm/.gitignore src/kernel-wasm/package.json",
-    "build:wasm:dev": "wasm-pack build wasm --target web --out-dir ../src/kernel-wasm --dev --no-pack && rm -f src/kernel-wasm/.gitignore src/kernel-wasm/package.json",
-    "build:dist": "node tools/build-dist.mjs",
-    "build": "npm run build:wasm && npm run build:dist",
-    "build:programs": "node ../workeros-programs/tools/bundle.mjs",
-    "build:coreutils": "node ../workeros-coreutils/tools/bundle.mjs",
-    "build:bundles": "npm run build:programs && npm run build:coreutils",
-    "preserve": "npm run build:bundles",
-    "serve": "node tools/serve.js",
-    "pretest": "npm run build:bundles",
-    "test": "node --test tools/*.test.js",
-    "compat:sync": "node tools/node-compat-sync.mjs",
-    "test:node-compat": "node tools/node-compat-sync.mjs && node --test tools/node-compat.test.js",
-    "test:node-compat:full": "node tools/node-compat-full.mjs && node tools/node-compat-report.mjs",
-    "report:node-compat": "node tools/node-compat-report.mjs"
-  },
   "dependencies": {
     "@opentf/workeros-coreutils": "*",
     "@opentf/workeros-programs": "*"

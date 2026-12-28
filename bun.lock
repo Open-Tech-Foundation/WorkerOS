@@ -12,6 +12,17 @@
         "esbuild": "^0.28.1",
       },
     },
+    "packages/workeros-desktop": {
+      "name": "@opentf/workeros-desktop",
+      "version": "0.0.0",
+      "dependencies": {
+        "@opentf/web": "0.20.0",
+        "@opentf/workeros-web": "*",
+      },
+      "devDependencies": {
+        "@opentf/web-cli": "1.18.0",
+      },
+    },
     "packages/workeros-programs": {
       "name": "@opentf/workeros-programs",
       "version": "0.0.0",
@@ -130,6 +141,8 @@
     "@opentf/web-docs": ["@opentf/web-docs@0.17.0", "", { "dependencies": { "pagefind": "^1.5.2" }, "peerDependencies": { "@opentf/web": "*" } }, "sha512-ItKCt0shv9tpNeXMZtNK5+/vv2aCWGSm84Mrjh79PqQWhEJpizhPRexUV1kYUhMyi80bqInI3RvzmCh4c6IbRA=="],
 
     "@opentf/workeros-coreutils": ["@opentf/workeros-coreutils@workspace:packages/workeros-coreutils"],
+
+    "@opentf/workeros-desktop": ["@opentf/workeros-desktop@workspace:packages/workeros-desktop"],
 
     "@opentf/workeros-programs": ["@opentf/workeros-programs@workspace:packages/workeros-programs"],
 
