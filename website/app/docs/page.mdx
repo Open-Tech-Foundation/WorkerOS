@@ -1,24 +1,14 @@
 ---
 title: Overview
-description: What WorkerOS is and how the documentation is organized.
+description: What WorkerOS is and where it stands.
 ---
 
 # WorkerOS
 
-An operating system that boots inside a Web Worker and runs JavaScript or
-WebAssembly programs as **real processes** — spawned, streamed, killable, and
-visible in `ps`.
+A minimal, headless, Unix-like OS that runs in browser workers. It is designed to
+run real ARM64 programs, such as Node, Python and Go apps, inside a web page.
 
-The executable format is a JS or WASM module instead of a native binary, and the
-"CPU" is the host's own JS/WASM engine. The kernel is written in Rust (compiled to
-WASM) and owns the VFS, the process table, module resolution, and capabilities.
+**It is in development and cannot run programs yet.** The full design and plan are
+in the [specification](https://github.com/Open-Tech-Foundation/WorkerOS/blob/main/SPEC.md).
 
-## Start here
-
-- **[Getting started](/docs/getting-started)** — boot the OS in a page and run a
-  command.
-- **[Architecture](/docs/architecture)** — the kernel, the workers, and the
-  syscall ABI.
-- **[The shell (`wsh`)](/docs/shell)** — pipes, redirects, scripting.
-- **[Programs](/docs/programs)** — coreutils, `npm` + `node`, and WASI binaries.
-- **[API reference](/docs/api)** — the `boot()` client and the `WorkerOS` object.
+- **[Architecture](/docs/architecture)**: the main parts and how they fit.

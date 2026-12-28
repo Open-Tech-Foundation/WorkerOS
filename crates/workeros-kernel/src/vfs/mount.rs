@@ -1,4 +1,4 @@
-//! Path-based durability policy (ADR-022).
+//! Path-based durability policy.
 //!
 //! Persistence is not a per-file flag but a property of *where* a file lives —
 //! the Unix `tmpfs`-at-`/tmp` model. A [`MountTable`] maps path prefixes to a
@@ -85,7 +85,7 @@ impl MountTable {
         for (prefix, d) in &self.rules {
             if prefix_covers(prefix, &key) {
                 let len = prefix.len();
-                if best.map_or(true, |(blen, _)| len > blen) {
+                if best.is_none_or(|(blen, _)| len > blen) {
                     best = Some((len, *d));
                 }
             }

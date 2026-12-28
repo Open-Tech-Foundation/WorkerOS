@@ -1,79 +1,24 @@
-# WorkerOS tasks — https://tsr.opentechf.org
+# WorkerOS tasks: https://tsr.opentechf.org
 #
-# Four things you type:
-#
-#   tsr build     JS + wasm for the whole runtime
-#   tsr test      every package's tests
-#   tsr dev       the playground, against the current runtime build
-#   tsr serve     preview the built playground
-#
-# Everything below those is one task per package, kept only where `deps` needs
-# an edge. Individual steps are `&&` chains inside a task rather than tasks of
-# their own — a step nobody types is not an entry point.
-#
-# Run from anywhere in the repo; this file is the workspace anchor.
+#   tsr test      kernel, CPU and SDK tests
+#   tsr check     lint, plus the wasm build
+#   tsr website   build the website
 
 [workspace]
-members = ["packages/*", "playground", "website"]
-
-# ── the four ─────────────────────────────────────────────────────────────────
-
-[tasks.build]
-deps = ["web#build"]
+members = ["packages/*", "website"]
 
 [tasks.test]
-deps = ["programs#test", "coreutils#test", "web#test"]
+deps = ["test:rust", "test:sdk"]
 
-[tasks.dev]
-dir = "playground"
-run = "otfw dev"
+[tasks."test:rust"]
+run = "cargo test --workspace"
 
-[tasks.serve]
-dir = "playground"
-run = "otfw serve"
+[tasks."test:sdk"]
+run = "node --test 'packages/workeros/test/*.test.js'"
 
-# ── per package ──────────────────────────────────────────────────────────────
+[tasks.check]
+run = "cargo clippy --workspace --all-targets -- -D warnings && cargo build -p workeros-wasm --release --target wasm32-unknown-unknown"
 
-[tasks."programs#build"]
-dir = "packages/workeros-programs"
-run = "node tools/build-wasm.mjs && node tools/vendor-npm.mjs && node tools/bundle.mjs && node tools/build-dist.mjs"
-
-[tasks."coreutils#build"]
-dir = "packages/workeros-coreutils"
-run = "node tools/bundle.mjs && node tools/build-dist.mjs"
-
-# Inlines the programs + coreutils bundles into its dist/, so those build first.
-# This edge is what orders the whole runtime build.
-[tasks."web#build"]
-dir = "packages/workeros-web"
-deps = ["programs#build", "coreutils#build"]
-run = "wasm-pack build wasm --target web --out-dir ../src/kernel-wasm --release --no-pack && rm -f src/kernel-wasm/.gitignore src/kernel-wasm/package.json && node tools/build-dist.mjs"
-
-# ── tests ────────────────────────────────────────────────────────────────────
-# Each rebuilds only what it actually needs (was npm's pretest hooks). Note they
-# do NOT depend on `#build`: that would re-download the vendored npm tarball on
-# every test run.
-
-[tasks."programs#test"]
-dir = "packages/workeros-programs"
-deps = ["codec"]
-run = "node --import ./tools/codec-setup.mjs --import ./tools/guest-lib-setup.mjs --test 'tools/*.test.js'"
-
-[tasks."coreutils#test"]
-dir = "packages/workeros-coreutils"
-run = "node --test 'tools/*.test.js'"
-
-[tasks."web#test"]
-dir = "packages/workeros-web"
-run = "node ../workeros-programs/tools/bundle.mjs && node ../workeros-coreutils/tools/bundle.mjs && node --test 'tools/*.test.js'"
-
-# ── wasm, on its own ─────────────────────────────────────────────────────────
-# Both exist because CI needs them separately from a full release build.
-
-[tasks.codec]
-dir = "packages/workeros-programs"
-run = "node tools/build-wasm.mjs codec"
-
-[tasks."wasm:dev"]
-dir = "packages/workeros-web"
-run = "wasm-pack build wasm --target web --out-dir ../src/kernel-wasm --dev --no-pack && rm -f src/kernel-wasm/.gitignore src/kernel-wasm/package.json"
+[tasks.website]
+dir = "website"
+run = "otfw build --ssg"

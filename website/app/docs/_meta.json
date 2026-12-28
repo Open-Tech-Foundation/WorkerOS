@@ -1,8 +1,4 @@
 {
   "index": "Overview",
-  "getting-started": "Getting started",
-  "architecture": "Architecture",
-  "shell": "The shell (wsh)",
-  "programs": "Programs",
-  "api": "API reference"
+  "architecture": "Architecture"
 }

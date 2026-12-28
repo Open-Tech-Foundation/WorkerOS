@@ -6,59 +6,40 @@ on:
   pull_request:
 
 jobs:
-  kernel-native:
-    name: Kernel — native tests + Node-ism gate
+  engine:
+    name: Engine (lint, native tests, wasm build)
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: Node-ism grep gate (INV-1 / ADR-007)
-        run: ./ci/grep-gate.sh
-      - name: clippy (deny warnings)
-        run: cargo clippy --workspace --exclude workeros-web-wasm --all-targets -- -D warnings
-      - name: cargo test (native)
-        run: cargo test --workspace --exclude workeros-web-wasm
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+      - run: cargo test --workspace
+      - run: cargo build -p workeros-wasm --release --target wasm32-unknown-unknown
 
-  kernel-wasm:
-    name: Kernel — wasm build
+  coreutils:
+    name: Coreutils
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
-      - name: cargo build --target wasm32-unknown-unknown
-        run: cargo build -p workeros-kernel --target wasm32-unknown-unknown
+        with:
+          workspaces: |
+            crates/wsh-utils
+            crates/wsh-grep
+      - run: cargo build --locked --manifest-path crates/wsh-utils/Cargo.toml
+      - run: cargo build --locked --manifest-path crates/wsh-grep/Cargo.toml
 
-  browser-boot:
-    name: Headless browser boot smoke test
+  sdk:
+    name: SDK tests
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
-      - uses: dtolnay/rust-toolchain@stable
-        with:
-          targets: wasm32-unknown-unknown
-      - uses: Swatinem/rust-cache@v2
-      - name: Install wasm-pack
-        run: curl https://rustwasm.github.io/wasm-pack/installer/init.sh -sSf | sh
-      - name: Install tsr
-        run: |
-          curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/tsr/main/install.sh | bash
-          echo "$HOME/.tsr/bin" >> "$GITHUB_PATH"
       - uses: actions/setup-node@v4
         with:
           node-version: 22
-      - name: Build kernel wasm
-        run: tsr wasm:dev
-      - name: Build codec wasm
-        run: tsr codec
-      - name: Install JS deps
-        run: npm install
-      - name: Install Chromium
-        run: npx playwright install --with-deps chromium
-      - name: Headless boot test
-        run: tsr web#test
+      - run: node --test 'packages/workeros/test/*.test.js'

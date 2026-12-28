@@ -6,6 +6,15 @@ a release yet, so everything lives under **Unreleased**.
 
 ## [Unreleased]
 
+### Changed
+- **Reset for the ARM64 design (`SPEC.md`).** `Kernel::spawn` now returns the pid
+  and no longer resolves a program; the ELF loader does that from M1.
+- `Errno` uses Linux arm64 numbers instead of WASI's.
+
+### Removed
+- The `shell`, `resolver`, `ringbuf` and `caps` modules, and the boot handshake.
+
+
 ### Fixed
 - **Client `fs_write` records an `fs.watch` change event.** The host-side write
   primitive (a non-guest file save) opened, wrote, and closed without noting the

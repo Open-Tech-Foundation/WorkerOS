@@ -1,25 +1,25 @@
 //! Port-keyed loopback sockets — the kernel half of the networking subsystem
-//! (ADR-021). The browser forbids raw sockets (ADR-008), so this is *not* TCP:
+//!. The browser forbids raw sockets, so this is *not* TCP:
 //! it is an in-instance socket the Service-Worker injector and intra-OS clients
 //! use to reach a listening process. The kernel stays not just Node-agnostic but
 //! *protocol*-agnostic — it moves opaque bytes and knows nothing of HTTP; every
-//! parser/framer (HTTP/1.1, WebSocket) lives in the guest `node` layer (INV-1).
+//! parser/framer (HTTP/1.1, WebSocket) lives in the guest `node` layer.
 //!
-//! A "listening socket" is authoritative kernel state (INV-2): a `port → (pid,
+//! A "listening socket" is authoritative kernel state: a `port → (pid,
 //! listener)` registry, sibling to the process table and [`PipeTable`]. A
-//! *connection* is nothing new — it is **two pipes** (§6.3): `c2s` carries
+//! *connection* is nothing new — it is **two pipes** : `c2s` carries
 //! client→server bytes, `s2c` server→client. So once a connection's ends are
 //! bound to fds, `fd_read`/`fd_write`/`fd_close` already stream it end to end;
 //! there is no new data-path syscall. Only `listen`/`connect`/`accept` and the
 //! registry are new, and they are pure bookkeeping over `PipeTable` — hence
-//! natively unit-tested here without a browser (INV-2).
+//! natively unit-tested here without a browser.
 //!
 //! Lifecycle: `net_listen` claims a port (`EADDRINUSE` if held); `net_connect`
 //! (loopback) creates the two pipes, binds the *client* ends, and enqueues the
 //! *server* ends on the listener's backlog (`ECONNREFUSED` if no listener);
 //! `net_accept` dequeues a pending connection and binds the *server* ends,
 //! returning `WouldBlock` when the backlog is empty (the kernel worker parks and
-//! retries, exactly like a would-block pipe read — ADR-016). On process exit the
+//! retries, exactly like a would-block pipe read). On process exit the
 //! reap seam calls [`PortTable::reap_pid`] to free every port the process held.
 
 use crate::errno::{Errno, SysResult};
@@ -127,7 +127,7 @@ impl PortTable {
         }
         for _ in 0..=(EPHEMERAL_HI - EPHEMERAL_LO) {
             let port = self.next_ephemeral;
-            self.next_ephemeral = if port >= EPHEMERAL_HI { EPHEMERAL_LO } else { port + 1 };
+            self.next_ephemeral = if port == EPHEMERAL_HI { EPHEMERAL_LO } else { port + 1 };
             if !self.by_port.contains_key(&port) {
                 return Some(port);
             }
@@ -218,7 +218,7 @@ impl PortTable {
     /// Free every port `pid` was listening on (called from the process-reap
     /// seam). Pending, never-accepted connections are dropped; their client-side
     /// fds still reference the pipes, so the client observes EOF on its next read
-    /// once the writer count falls to zero — an honest connection-reset (INV-6).
+    /// once the writer count falls to zero — an honest connection-reset.
     pub fn reap_pid(&mut self, pid: Pid) {
         let doomed: Vec<ListenerId> = self
             .listeners
@@ -237,12 +237,11 @@ impl PortTable {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::caps::CapabilitySet;
     use crate::syscall::ReadOutcome;
     use crate::vfs::MemVfs;
 
     fn proc(pid: Pid) -> ProcessCtx {
-        ProcessCtx::new(pid, vec![], vec![], "/".into(), CapabilitySet::default(), crate::PRIMARY_TTY, 256)
+        ProcessCtx::new(pid, vec![], vec![], "/".into(), crate::PRIMARY_TTY, 256)
     }
 
     /// Read whatever is currently available on `fd` as bytes (Data/EOF → the

@@ -2,13 +2,10 @@
   "name": "workeros",
   "version": "0.0.0",
   "private": true,
-  "description": "WorkerOS monorepo — the kernel (Rust/wasm) and the JS runtime packages.",
+  "description": "WorkerOS monorepo: the engine (Rust), the JS SDK and the website.",
   "license": "Apache-2.0",
   "workspaces": [
-    "packages/workeros-programs",
-    "packages/workeros-coreutils",
-    "packages/workeros-web",
-    "packages/workeros-desktop",
+    "packages/workeros",
     "website"
   ],
   "trustedDependencies": [

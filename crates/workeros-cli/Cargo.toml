@@ -1,0 +1,13 @@
+[package]
+name = "workeros-cli"
+description = "Native runner for WorkerOS programs, for tests and debugging."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[[bin]]
+name = "workeros"
+path = "src/main.rs"
+

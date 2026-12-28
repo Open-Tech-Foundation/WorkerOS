@@ -1,12 +1,11 @@
-//! The process table (ARCHITECTURE.md §5).
+//! The process table .
 //!
 //! A POSIX-shaped table of process records. This module is *data and
 //! bookkeeping only* (Phase 1): allocation, lookup, state transitions, and
 //! reaping. The backing program worker — the thing that makes a process real and
-//! killable (INV-4) — is wired in Phase 2 on the host side; the kernel refers to
+//! killable — is wired in Phase 2 on the host side; the kernel refers to
 //! it only through the opaque [`Pid`].
 
-use crate::caps::CapabilitySet;
 use std::collections::BTreeMap;
 
 /// A process identifier. Monotonically allocated; never reused within a session.
@@ -32,7 +31,7 @@ pub enum ProcState {
 pub struct Process {
     pub pid: Pid,
     pub ppid: Pid,
-    /// Process-group id (POSIX job control, ADR-025). A pipeline shares one
+    /// Process-group id (POSIX job control). A pipeline shares one
     /// group (leader = first stage); signals from the controlling terminal
     /// (^C/^Z/SIGWINCH) are delivered to the foreground *group*, so they reach
     /// exec'd grandchildren too. Children inherit their parent's group unless
@@ -45,12 +44,11 @@ pub struct Process {
     pub exit_code: Option<i32>,
     /// Why the process was killed, when the exit was a watchdog/limit kill
     /// rather than an ordinary exit — e.g. `"CPU time"` / `"out of memory"`
-    /// (INV-6, ADR-020). `None` for a normal exit. Gives `ps`/`wait`/the shell
+    ///. `None` for a normal exit. Gives `ps`/`wait`/the shell
     /// an honest *why*.
     pub kill_reason: Option<String>,
     /// Wall-clock start time in milliseconds since the epoch (host-supplied).
     pub start_time: u64,
-    pub caps: CapabilitySet,
 }
 
 /// Parameters to create a process record.
@@ -64,7 +62,6 @@ pub struct SpawnRequest {
     pub env: Vec<(String, String)>,
     pub cwd: String,
     pub start_time: u64,
-    pub caps: CapabilitySet,
 }
 
 /// The process table.
@@ -107,7 +104,6 @@ impl ProcessTable {
                 exit_code: None,
                 kill_reason: None,
                 start_time: req.start_time,
-                caps: req.caps,
             },
         );
         pid
@@ -139,7 +135,7 @@ impl ProcessTable {
     }
 
     /// Number of *live* (non-zombie) processes — the figure the process-count cap
-    /// checks (ADR-020). A zombie awaiting reap holds no worker, so it does not
+    /// checks. A zombie awaiting reap holds no worker, so it does not
     /// count against the fork-bomb budget.
     pub fn live_count(&self) -> usize {
         self.procs
@@ -181,8 +177,7 @@ impl ProcessTable {
         }
     }
 
-    /// Record why a process is being killed (a watchdog/limit breach — INV-6,
-    /// ADR-020). Set before the exit so the zombie carries the reason. Returns
+    /// Record why a process is being killed (a watchdog/limit breach). Set before the exit so the zombie carries the reason. Returns
     /// `false` if the pid is unknown.
     pub fn set_kill_reason(&mut self, pid: Pid, reason: &str) -> bool {
         match self.procs.get_mut(&pid) {
@@ -236,7 +231,6 @@ mod tests {
             env: vec![],
             cwd: "/".to_string(),
             start_time: 0,
-            caps: CapabilitySet::default(),
         }
     }
 

@@ -1,4 +1,4 @@
-//! SHA-256 — a dependency-free implementation for content addressing (ADR-022).
+//! SHA-256 — a dependency-free implementation for content addressing.
 //!
 //! The durable filesystem is content-addressed: a data chunk's identity *is* the
 //! SHA-256 of its bytes. That buys deduplication (identical chunks stored once),
@@ -8,7 +8,7 @@
 //! deliberately: a collision would be silent data corruption, so we want real
 //! collision resistance, not a fast non-crypto hash.
 //!
-//! The kernel crate takes no dependencies (INV-2, native-testable), so SHA-256 is
+//! The kernel crate takes no dependencies, so SHA-256 is
 //! implemented here from the FIPS 180-4 spec and checked against known vectors.
 
 /// A 256-bit content hash (32 bytes).
@@ -44,7 +44,7 @@ pub fn sha256(data: &[u8]) -> Hash {
     msg.extend_from_slice(&bit_len.to_be_bytes());
 
     let mut w = [0u32; 64];
-    for block in msg.chunks_exact(64) {
+    for block in msg.as_chunks::<64>().0 {
         for (i, word) in w.iter_mut().take(16).enumerate() {
             *word = u32::from_be_bytes([
                 block[i * 4],

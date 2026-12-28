@@ -1,7 +1,4 @@
-//! `grep` — print lines matching a regular expression. Built for `wasm32-wasip1`
-//! and run as a WorkerOS process (reads args/stdin/files through the WASI host the
-//! kernel provides). Real regex via the `regex` crate — the reason this one is a
-//! wasm binary instead of a JS coreutil.
+//! `grep`: print lines matching a regular expression.
 //!
 //!   grep [-i] [-v] [-n] PATTERN [FILE...]
 //!     -i  case-insensitive
@@ -31,12 +28,6 @@ fn grep(content: &str, re: &Regex, invert: bool, number: bool, out: &mut impl Wr
 }
 
 fn main() {
-    // WASI has no process cwd; wasi-libc emulates one that starts at "/". The
-    // host passes the kernel cwd as PWD — adopt it so relative FILE args behave.
-    if let Ok(pwd) = env::var("PWD") {
-        let _ = env::set_current_dir(&pwd);
-    }
-
     let mut icase = false;
     let mut invert = false;
     let mut number = false;

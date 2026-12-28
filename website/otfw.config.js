@@ -21,7 +21,6 @@ export default defineDocsConfig({
     // docs chrome (DocsLayout), so the whole site carries one navbar.
     nav: [
       { label: "Docs", href: "/docs" },
-      { label: "Playground", href: "/playground" },
     ],
   },
 });

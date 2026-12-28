@@ -1,0 +1,15 @@
+[package]
+name = "workeros-wasm"
+description = "Browser build of WorkerOS: wasm exports and worker entry points."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+
+[lib]
+crate-type = ["cdylib"]
+
+[dependencies]
+workeros-cpu = { path = "../workeros-cpu" }
+workeros-kernel = { path = "../workeros-kernel" }

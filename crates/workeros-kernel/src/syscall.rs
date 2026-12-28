@@ -1,27 +1,15 @@
-//! WASI Preview 1 syscall dispatch (ARCHITECTURE.md §6.1, ADR-005) plus the
-//! kernel IPC pipe primitive that backs `otf:ipc_open` and shell pipelines
-//! (§6.3, ADR-006).
+//! Per-process syscall state: the descriptor table and pipes.
 //!
-//! This layer implements the WASI P1 *host* against the kernel's VFS, stdio,
-//! pipes, and per-process state. It presents a clean Rust API in terms of
-//! already-decoded arguments (`&str` paths, `&[u8]` buffers); marshaling a
-//! guest's linear-memory pointers into these is the wasm host binding's job.
-//! Keeping *that* out of here is what lets the whole surface be unit-tested
-//! natively (INV-2).
-//!
-//! A [`ProcessCtx`] holds one process's fd table, stdio, argv/env, cwd, and
-//! capabilities. Filesystem calls take `&mut dyn Vfs`; pipe calls take
-//! `&mut PipeTable` (pipes are shared kernel state, so they are passed in);
-//! clock/randomness take `&dyn HostEnv` so time and entropy are injected.
+//! Carried over from the first design. The bounded-pipe behaviour stays; M2
+//! rewrites the rest around Linux arm64 syscalls (`SPEC.md` §6).
 
-use crate::caps::CapabilitySet;
 use crate::errno::{Errno, SysResult};
 use crate::process::Pid;
 use crate::tty::TtyId;
 use crate::vfs::{path, DirEntry, FileType, Metadata, OpenOptions, Vfs};
 use std::collections::{BTreeMap, VecDeque};
 
-/// A WASI file descriptor.
+/// A file descriptor.
 pub type Fd = u32;
 /// An IPC pipe identifier.
 pub type PipeId = u32;
@@ -44,7 +32,7 @@ pub enum ReadOutcome {
     WouldBlock,
 }
 
-/// `whence` for [`ProcessCtx::fd_seek`], matching WASI's numbering.
+/// `whence` for [`ProcessCtx::fd_seek`], numbered as in `lseek`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Whence {
     Set = 0,
@@ -79,7 +67,7 @@ pub trait HostEnv {
     fn random(&self, buf: &mut [u8]);
 }
 
-/// How many buffered bytes a pipe holds before writers block (ADR-023). Matches
+/// How many buffered bytes a pipe holds before writers block. Matches
 /// Linux's default pipe capacity. Bounds kernel memory per pipe: a fast producer
 /// feeding a slow consumer parks (host-side) instead of growing the buffer, and
 /// `A | B` streams in bounded chunks exactly as on a real OS.
@@ -87,7 +75,7 @@ pub const PIPE_CAPACITY: usize = 64 * 1024;
 
 /// The result of a write: how the descriptor absorbed the bytes. The pipe case
 /// is separate because only a pipe can accept *fewer* bytes than offered (its
-/// buffer is bounded, ADR-023) — the host must park and retry the remainder
+/// buffer is bounded) — the host must park and retry the remainder
 /// rather than treat a short count as done.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum WriteOutcome {
@@ -99,7 +87,7 @@ pub enum WriteOutcome {
 
 /// A kernel IPC pipe: a bounded byte buffer with live reader/writer counts. When
 /// the last writer closes, a drained reader observes [`ReadOutcome::Eof`]; when
-/// the last reader closes, a writer gets `EPIPE` (§6.3, ADR-023).
+/// the last reader closes, a writer gets `EPIPE` .
 #[derive(Debug)]
 struct Pipe {
     buffer: VecDeque<u8>,
@@ -172,10 +160,10 @@ impl PipeTable {
         }
     }
 
-    /// Write into a pipe, accepting at most the free capacity (ADR-023). Returns
+    /// Write into a pipe, accepting at most the free capacity. Returns
     /// the bytes accepted — possibly `0`, meaning the pipe is full and the caller
     /// must retry once a reader drains it (the host parks the write). A pipe whose
-    /// last read end closed is broken: `EPIPE`, never silent buffering (INV-5).
+    /// last read end closed is broken: `EPIPE`, never silent buffering.
     fn write(&mut self, id: PipeId, data: &[u8]) -> SysResult<usize> {
         let p = self.pipes.get_mut(&id).ok_or(Errno::Badf)?;
         if p.had_reader && p.readers == 0 {
@@ -214,18 +202,17 @@ enum Handle {
     Pipe { id: PipeId, end: PipeEnd },
 }
 
-/// One process's syscall-visible state: fd table, stdio, identity, caps.
+/// One process's syscall-visible state: fd table, stdio and identity.
 #[derive(Debug)]
 pub struct ProcessCtx {
     pub pid: Pid,
     pub argv: Vec<String>,
     pub env: Vec<(String, String)>,
     pub cwd: String,
-    pub caps: CapabilitySet,
     fds: BTreeMap<Fd, Handle>,
     next_fd: Fd,
     /// Cap on concurrently-open fds (incl. stdio), the `RLIMIT_NOFILE` analog
-    /// (ADR-020). Set from the kernel's [`ResourceLimits`](crate::limits) at spawn.
+    ///. Set from the kernel's [`ResourceLimits`](crate::limits) at spawn.
     max_open_fds: usize,
     /// Bytes the guest wrote to a *terminal* stdout; the host drains these.
     pub stdout: Vec<u8>,
@@ -248,7 +235,6 @@ impl ProcessCtx {
         argv: Vec<String>,
         env: Vec<(String, String)>,
         cwd: String,
-        caps: CapabilitySet,
         ctty: TtyId,
         max_open_fds: usize,
     ) -> Self {
@@ -261,7 +247,6 @@ impl ProcessCtx {
             argv,
             env,
             cwd,
-            caps,
             fds,
             next_fd: FIRST_FILE_FD,
             max_open_fds,
@@ -274,7 +259,7 @@ impl ProcessCtx {
     }
 
     /// Allocate the next fd for `handle`, enforcing the per-process open-fd cap
-    /// (ADR-020). Returns `EMFILE` when the process already holds `max_open_fds`
+    ///. Returns `EMFILE` when the process already holds `max_open_fds`
     /// descriptors (stdio included).
     fn alloc_fd(&mut self, handle: Handle) -> SysResult<Fd> {
         if self.fds.len() >= self.max_open_fds {
@@ -295,15 +280,7 @@ impl ProcessCtx {
     }
 
     fn resolve_path(&self, path_arg: &str) -> SysResult<String> {
-        let abs = path::normalize(&self.cwd, path_arg);
-        let root = &self.caps.fs_root;
-        let within = root == "/"
-            || abs == *root
-            || abs.starts_with(&format!("{}/", root.trim_end_matches('/')));
-        if !within {
-            return Err(Errno::Noent);
-        }
-        Ok(abs)
+        Ok(path::normalize(&self.cwd, path_arg))
     }
 
     // ---- stdio binding (used by the spawn stdio plan) ----
@@ -343,7 +320,7 @@ impl ProcessCtx {
 
     /// Allocate a *fresh* fd bound to a pipe end and attach to the pipe. The
     /// dynamic sibling of [`bind_stdio_pipe`] (which targets a fixed stdio fd):
-    /// used by the socket layer (`net.rs`, ADR-021) to hand a connection's two
+    /// used by the socket layer (`net.rs`) to hand a connection's two
     /// pipe ends to a server/client process. Enforces the open-fd cap (`EMFILE`).
     pub fn bind_pipe_fd(&mut self, pipes: &mut PipeTable, id: PipeId, end: PipeEnd) -> SysResult<Fd> {
         let fd = self.alloc_fd(Handle::Pipe { id, end })?;
@@ -508,7 +485,7 @@ impl ProcessCtx {
     /// `fd_write`. Terminal streams and files accept everything (or error, e.g.
     /// `ENOSPC`); a pipe accepts at most its free capacity — the [`WriteOutcome`]
     /// tells the host which case it is, so a short pipe write can be parked and
-    /// retried instead of misread as a completed write (ADR-023).
+    /// retried instead of misread as a completed write.
     pub fn fd_write(
         &mut self,
         vfs: &mut dyn Vfs,
@@ -518,16 +495,10 @@ impl ProcessCtx {
     ) -> SysResult<WriteOutcome> {
         match self.fds.get_mut(&fd) {
             Some(Handle::Stdout) => {
-                if !self.caps.stdout {
-                    return Err(Errno::Badf);
-                }
                 self.stdout.extend_from_slice(data);
                 Ok(WriteOutcome::Wrote(data.len()))
             }
             Some(Handle::Stderr) => {
-                if !self.caps.stderr {
-                    return Err(Errno::Badf);
-                }
                 self.stderr.extend_from_slice(data);
                 Ok(WriteOutcome::Wrote(data.len()))
             }
@@ -564,15 +535,14 @@ impl ProcessCtx {
     /// normal file/pipe read; `Err(Badf)` a stdin the process may not read.
     pub fn is_terminal_stdin(&self, fd: Fd) -> SysResult<bool> {
         match self.fds.get(&fd) {
-            Some(Handle::Stdin) if self.caps.stdin => Ok(true),
-            Some(Handle::Stdin) => Err(Errno::Badf),
+            Some(Handle::Stdin) => Ok(true),
             _ => Ok(false),
         }
     }
 
     /// The inode behind `fd` if it is an open regular file (not a pipe, stdio, or
     /// directory). The host uses this to page a persisted file's chunks in on
-    /// demand (ADR-022) before a read/write touches its content.
+    /// demand before a read/write touches its content.
     pub fn fd_file_ino(&self, fd: Fd) -> Option<usize> {
         match self.fds.get(&fd) {
             Some(Handle::File { ino, .. }) => Some(*ino),
@@ -600,9 +570,6 @@ impl ProcessCtx {
     ) -> SysResult<ReadOutcome> {
         match self.fds.get_mut(&fd) {
             Some(Handle::Stdin) => {
-                if !self.caps.stdin {
-                    return Err(Errno::Badf);
-                }
                 let mut n = 0;
                 while n < buf.len() {
                     match self.stdin.pop_front() {
@@ -748,7 +715,6 @@ mod tests {
             vec!["prog".into(), "arg1".into()],
             vec![("HOME".into(), "/home".into())],
             "/".into(),
-            CapabilitySet::default(),
             crate::PRIMARY_TTY,
             crate::limits::RECOMMENDED.max_open_fds,
         )
@@ -782,7 +748,7 @@ mod tests {
         let mut pipes = PipeTable::new();
         // Cap = 5: the three stdio fds + two files. The third open must fail.
         let mut p =
-            ProcessCtx::new(1, vec![], vec![], "/".into(), CapabilitySet::default(), crate::PRIMARY_TTY, 5);
+            ProcessCtx::new(1, vec![], vec![], "/".into(), crate::PRIMARY_TTY, 5);
         let open = |p: &mut ProcessCtx, vfs: &mut MemVfs, name: &str| {
             p.path_open(vfs, name, OpenOptions { create: true, ..Default::default() })
         };
@@ -853,10 +819,10 @@ mod tests {
         let id = pipes.open();
 
         let mut writer =
-            ProcessCtx::new(1, vec![], vec![], "/".into(), CapabilitySet::default(), crate::PRIMARY_TTY, 256);
+            ProcessCtx::new(1, vec![], vec![], "/".into(), crate::PRIMARY_TTY, 256);
         writer.bind_stdio_pipe(&mut pipes, FD_STDOUT, id, PipeEnd::Write);
         let mut reader =
-            ProcessCtx::new(2, vec![], vec![], "/".into(), CapabilitySet::default(), crate::PRIMARY_TTY, 256);
+            ProcessCtx::new(2, vec![], vec![], "/".into(), crate::PRIMARY_TTY, 256);
         reader.bind_stdio_pipe(&mut pipes, FD_STDIN, id, PipeEnd::Read);
 
         let mut buf = [0u8; 16];
@@ -972,22 +938,5 @@ mod tests {
         assert_eq!(p.exit_code, None);
         p.proc_exit(3);
         assert_eq!(p.exit_code, Some(3));
-    }
-
-    #[test]
-    fn path_confinement_denies_escape() {
-        let mut vfs = MemVfs::new();
-        vfs.mkdir("/home").unwrap();
-        vfs.mkdir("/home/user").unwrap();
-        let caps = CapabilitySet {
-            fs_root: "/home/user".into(),
-            ..Default::default()
-        };
-        let mut p = ProcessCtx::new(1, vec![], vec![], "/home/user".into(), caps, crate::PRIMARY_TTY, 256);
-        p.path_open(&mut vfs, "file", OpenOptions { create: true, ..Default::default() }).unwrap();
-        assert_eq!(
-            p.path_open(&mut vfs, "../../etc", OpenOptions::default()).unwrap_err(),
-            Errno::Noent
-        );
     }
 }

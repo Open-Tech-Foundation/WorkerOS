@@ -11,7 +11,7 @@
 //! This is the honest "real OS" model: the kernel — not the browser — owns echo
 //! and editing, so `wsh` and guest programs just `read()` a TTY like on Unix, and
 //! `isatty` tells the truth. Keeping it pure Rust means the whole discipline is
-//! unit-tested natively (INV-2).
+//! unit-tested natively.
 
 use crate::process::Pid;
 use std::collections::VecDeque;

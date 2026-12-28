@@ -1,9 +1,8 @@
-//! WorkerOS coreutils from uutils — one multicall binary for `wasm32-wasip1`.
+//! WorkerOS coreutils from uutils, as one multicall binary.
 //!
-//! Dispatches on the invoked name (argv[0] basename, following the /bin symlink
-//! the OS installs per utility), with `coreutils NAME ARGS…` as the explicit
-//! fallback form. Each `uu_*::uumain` expects clap-style argv where the first
-//! element is the utility name, so the invoked argv passes through unchanged.
+//! Dispatches on the invoked name (the basename of argv[0]); `coreutils NAME
+//! ARGS...` is the explicit form. Each `uumain` expects the command name first,
+//! so argv passes through unchanged.
 
 use std::ffi::OsString;
 use std::process::exit;
@@ -24,29 +23,48 @@ fn run(name: &str, args: impl Iterator<Item = OsString> + 'static) -> Option<i32
         "base32" => uu_base32,
         "base64" => uu_base64,
         "basename" => uu_basename,
+        "cat" => uu_cat,
         "cksum" => uu_cksum,
         "comm" => uu_comm,
+        "cp" => uu_cp,
+        "cut" => uu_cut,
         "date" => uu_date,
         "dd" => uu_dd,
         "dirname" => uu_dirname,
+        "echo" => uu_echo,
+        "env" => uu_env,
         "expand" => uu_expand,
+        "false" => uu_false,
         "fold" => uu_fold,
+        "head" => uu_head,
         "join" => uu_join,
         "ln" => uu_ln,
+        "ls" => uu_ls,
+        "mkdir" => uu_mkdir,
         "mktemp" => uu_mktemp,
+        "mv" => uu_mv,
         "nl" => uu_nl,
         "od" => uu_od,
         "paste" => uu_paste,
         "printf" => uu_printf,
+        "pwd" => uu_pwd,
         "readlink" => uu_readlink,
         "realpath" => uu_realpath,
+        "rm" => uu_rm,
+        "seq" => uu_seq,
         "shuf" => uu_shuf,
         "sleep" => uu_sleep,
+        "sort" => uu_sort,
         "split" => uu_split,
+        "tail" => uu_tail,
         "tee" => uu_tee,
         "touch" => uu_touch,
+        "tr" => uu_tr,
+        "true" => uu_true,
         "truncate" => uu_truncate,
         "unexpand" => uu_unexpand,
+        "uniq" => uu_uniq,
+        "wc" => uu_wc,
         "yes" => uu_yes,
     })
 }
@@ -57,12 +75,6 @@ fn basename(path: &OsString) -> String {
 }
 
 fn main() {
-    // WASI has no process cwd; wasi-libc emulates one that starts at "/". The
-    // host passes the kernel cwd as PWD — adopt it so relative paths behave.
-    if let Ok(pwd) = std::env::var("PWD") {
-        let _ = std::env::set_current_dir(&pwd);
-    }
-
     let args: Vec<OsString> = std::env::args_os().collect();
     let invoked = args.first().map(basename).unwrap_or_default();
 

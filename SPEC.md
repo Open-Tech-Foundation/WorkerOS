@@ -3,7 +3,8 @@
 Status: **draft for review** · 2026-12-28
 
 This replaces the direction set in `ARCHITECTURE.md`, `DECISIONS.md`, `PLAN.md`
-and `NODE_COMPAT.md`. Those files are removed in milestone M0 (§13).
+and `NODE_COMPAT.md`. Those files were removed in milestone M0 (§13) and remain in Git under the
+tag `v0-js-runtime`.
 
 ## 1. What we are building
 
@@ -351,7 +352,7 @@ Each milestone ends with a check that must pass before the next one starts.
 
 ### Phase 1: a correct OS, interpreter only
 
-**M0 · Reset**
+**M0 · Reset** (done)
 - Tag the current state, remove the code above, create the new layout, new CI.
 - *Done when:* the workspace builds and the kept kernel tests pass.
 
@@ -435,4 +436,3 @@ These are goals, not measurements. M1 and M4 replace them with real baselines.
 
 1. Which open-source agent is the M7 target?
 2. Is mobile Safari required for 1.0? This spec assumes no.
-3. Should older published `@opentf/workeros-*` packages be deprecated at M3 or at 1.0?

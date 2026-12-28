@@ -1,39 +1,27 @@
 //! # workeros-kernel
 //!
-//! The Node-agnostic core of WorkerOS. This crate owns the authoritative state
-//! of the system — the VFS, the process table, module resolution, scheduling,
-//! and capability granting — and the WASI-shaped syscall dispatch that sits on
-//! top of them (see `ARCHITECTURE.md` §4–§7, INV-2/ADR-004).
+//! The WorkerOS kernel (see `SPEC.md`). This crate owns system state: files,
+//! processes, pipes, loopback ports and terminals.
 //!
-//! It is deliberately free of every Node.js concept — module resolution by
-//! package folder, the legacy module loader, HTTP framework globals, and so on.
-//! Those all live in the guest-side node layer (`workeros-programs/node`) (INV-1 / ADR-007), and
-//! CI grep-gates this crate against the forbidden identifiers to keep it that way.
+//! It is pure Rust with no browser dependency, so it is tested natively with
+//! `cargo test`. Browser bindings live in `workeros-wasm`.
 //!
-//! Everything here is pure Rust with no browser dependency, so the kernel is
-//! unit-tested natively with `cargo test`. The browser bindings live in the
-//! separate `workeros-web` crate; the browser is for integration, not for
-//! unit-testing pure logic.
+//! The [`Kernel`] facade predates the ARM64 design. Milestone M2 replaces it
+//! with threads, address spaces and the syscall table; the modules below it stay.
 
-pub mod caps;
 pub mod errno;
 pub mod hash;
 pub mod limits;
 pub mod net;
 pub mod process;
-pub mod resolver;
-pub mod ringbuf;
-pub mod shell;
 pub mod syscall;
 pub mod tty;
 pub mod vfs;
 
-use caps::CapabilitySet;
 use errno::{Errno, SysResult};
 use limits::ResourceLimits;
 use net::{AcceptOutcome, Connection, ListenerId, PortTable};
 use process::{Pid, ProcState, SpawnRequest};
-use resolver::{Interpreter, ModuleGraph, ResolveError, DEFAULT_PATH};
 use std::collections::BTreeMap;
 use syscall::{
     Fd, PipeEnd, PipeId, PipeTable, ProcessCtx, ReadOutcome, RedirectMode, WriteOutcome,
@@ -41,10 +29,6 @@ use syscall::{
 };
 use tty::{Termios, Tty, TtyId, TtyInput, TtyRead, Winsize, NO_TTY};
 use vfs::{path, DirEntry, Metadata, OpenOptions, Vfs};
-
-/// The ABI version the kernel speaks: WASI Preview 1 (the floor) plus the
-/// three-call `otf:*` kernel ABI (the ceiling, ADR-005/ADR-006).
-pub const ABI: &str = "wasi-preview-1+otf-1";
 
 /// The kernel's semantic version. Sourced from the crate version so the build
 /// is the single source of truth.
@@ -55,20 +39,10 @@ pub const VERSION: &str = env!("CARGO_PKG_VERSION");
 /// additional terminals are allocated with [`Kernel::open_tty`].
 pub const PRIMARY_TTY: TtyId = 1;
 
-/// The handshake the kernel returns to the main thread on `boot()`. It is the
-/// Phase 0 proof-of-life: main → kernel → main round-trip (see `PLAN.md`).
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Handshake {
-    /// Kernel version string.
-    pub version: &'static str,
-    /// ABI identifier the kernel implements.
-    pub abi: &'static str,
-}
-
 /// The effect of an `fd_write` the host must carry out. The kernel classifies
 /// the descriptor and checks capabilities; the host performs the transport
 /// (forwarding stream bytes to the main thread). This keeps every *decision* in
-/// the kernel (INV-2) while the host stays a dumb byte mover.
+/// the kernel while the host stays a dumb byte mover.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum WriteEffect {
     /// Forward these bytes to the main-thread stdout stream.
@@ -78,37 +52,18 @@ pub enum WriteEffect {
     /// Bytes were written to a file in the VFS; nothing to forward.
     File { nwritten: usize },
     /// Bytes were accepted by a pipe — `nwritten` may be *less* than offered
-    /// (the pipe buffer is bounded, ADR-023). The host must park the remainder
+    /// (the pipe buffer is bounded). The host must park the remainder
     /// and retry as the reader drains; a guest never sees a short pipe write.
     Pipe { nwritten: usize },
-}
-
-/// A successful spawn: the new pid, the interpreter to run under, the resolved
-/// module graph the host hands to the program worker, and the effective argv (a
-/// `#!` shebang may have rewritten it — the host must start the worker with this,
-/// not the caller's argv, so `sys.argv` inside matches what actually runs).
-#[derive(Debug, Clone)]
-pub struct Spawned {
-    pub pid: Pid,
-    pub interpreter: Interpreter,
-    pub graph: ModuleGraph,
-    pub argv: Vec<String>,
-    /// The granted [`CapabilitySet::net_egress`] bit, echoed so the host can
-    /// enforce it at the program-worker boundary without a second lookup
-    /// (ADR-024). The kernel decided; the host is the mechanism.
-    pub net_egress: bool,
 }
 
 /// Why a spawn failed.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SpawnError {
-    /// `argv` named no runnable entry.
-    NoEntry,
-    /// The entry or one of its imports could not be resolved.
-    Resolve(ResolveError),
+    /// A stdio redirect could not be opened.
+    Stdio(Errno),
     /// The process-count cap ([`ResourceLimits::max_procs`]) is exhausted; the
-    /// guest ABI equivalent is `EAGAIN` (POSIX `fork` under `RLIMIT_NPROC`,
-    /// ADR-020).
+    /// guest ABI equivalent is `EAGAIN` (POSIX `fork` under `RLIMIT_NPROC`).
     LimitExceeded,
 }
 
@@ -158,20 +113,20 @@ pub enum ReadResult {
 pub struct ProcInfo {
     pub pid: Pid,
     pub ppid: Pid,
-    /// Process-group id (job control, ADR-025).
+    /// Process-group id (job control).
     pub pgid: Pid,
     pub argv: Vec<String>,
     pub cwd: String,
     pub state: &'static str,
     pub exit_code: Option<i32>,
     /// Why the process was killed (watchdog/limit breach) — `None` for an
-    /// ordinary exit (INV-6, ADR-020).
+    /// ordinary exit.
     pub kill_reason: Option<String>,
     pub start_time: u64,
 }
 
 /// The kernel instance and the authoritative owner of system state: the VFS, the
-/// process table, and each live process's syscall context (INV-2/ADR-004). The
+/// process table, and each live process's syscall context. The
 /// host workers are dumb executors that call in here for every decision.
 #[derive(Debug, Default)]
 pub struct Kernel {
@@ -181,12 +136,12 @@ pub struct Kernel {
     pub processes: process::ProcessTable,
     /// Per-process syscall context (fd table, stdio, caps), keyed by pid.
     contexts: BTreeMap<Pid, ProcessCtx>,
-    /// Kernel-owned IPC pipes backing `otf:ipc_open` and shell pipelines.
+    /// Kernel-owned IPC pipes backing `pipe_open` and shell pipelines.
     pipes: PipeTable,
-    /// Port-keyed loopback sockets backing `otf:net_*` — a "server" registers a
-    /// port here; a connection is a pipe pair the injector/clients drive (ADR-021).
+    /// Port-keyed loopback sockets backing `the net calls` — a "server" registers a
+    /// port here; a connection is a pipe pair the injector/clients drive.
     ports: PortTable,
-    /// The controlling-terminal table (ADR-025+): several independent terminal
+    /// The controlling-terminal table: several independent terminal
     /// sessions can coexist (e.g. one per desktop window), each with its own line
     /// discipline, termios, winsize, and foreground process group. A process reads
     /// terminal stdin from the terminal named by its `ctty` (see [`ProcessCtx`]).
@@ -195,10 +150,10 @@ pub struct Kernel {
     /// Monotonic allocator for [`open_tty`](Kernel::open_tty). Starts past
     /// [`PRIMARY_TTY`]; ids are never reused within a boot.
     next_tty_id: TtyId,
-    /// The resource caps this instance enforces (INV-6, ADR-020). Hardcoded to
+    /// The resource caps this instance enforces. Hardcoded to
     /// [`ResourceLimits::default`] in v1; a host-override API is post-v1.
     limits: ResourceLimits,
-    /// Path-based durability policy (ADR-022): which subtrees the host persists
+    /// Path-based durability policy: which subtrees the host persists
     /// vs. discards on close. Drives [`Kernel::manifest`].
     mounts: vfs::mount::MountTable,
     /// Active `fs.watch` registrations (per-process). The kernel matches VFS
@@ -254,38 +209,31 @@ fn basename(p: &str) -> String {
 }
 
 impl Kernel {
-    /// Boot the kernel (recommended resource caps) and produce the version
-    /// handshake.
-    pub fn boot() -> (Self, Handshake) {
+    /// Boot the kernel with the recommended resource limits.
+    pub fn boot() -> Self {
         Self::boot_with_limits(ResourceLimits::default())
     }
 
-    /// Boot with explicit resource caps (INV-6, ADR-020). `boot()` uses the
+    /// Boot with explicit resource caps. `boot()` uses the
     /// recommended defaults; this is the seam the post-v1 host-override API will
     /// call to raise or lower the caps per instance.
-    pub fn boot_with_limits(limits: ResourceLimits) -> (Self, Handshake) {
-        (
-            Kernel {
-                vfs: vfs::MemVfs::with_limits(limits.vfs_max_bytes, limits.vfs_max_inodes),
-                processes: process::ProcessTable::new(),
-                contexts: BTreeMap::new(),
-                pipes: PipeTable::new(),
-                ports: PortTable::new(),
-                ttys: BTreeMap::from([(PRIMARY_TTY, Tty::new())]),
-                next_tty_id: PRIMARY_TTY + 1,
-                limits,
-                mounts: vfs::mount::MountTable::default(),
-                watches: Vec::new(),
-                next_watch_id: 1,
-            },
-            Handshake {
-                version: VERSION,
-                abi: ABI,
-            },
-        )
+    pub fn boot_with_limits(limits: ResourceLimits) -> Self {
+        Kernel {
+            vfs: vfs::MemVfs::with_limits(limits.vfs_max_bytes, limits.vfs_max_inodes),
+            processes: process::ProcessTable::new(),
+            contexts: BTreeMap::new(),
+            pipes: PipeTable::new(),
+            ports: PortTable::new(),
+            ttys: BTreeMap::from([(PRIMARY_TTY, Tty::new())]),
+            next_tty_id: PRIMARY_TTY + 1,
+            limits,
+            mounts: vfs::mount::MountTable::default(),
+            watches: Vec::new(),
+            next_watch_id: 1,
+        }
     }
 
-    // --- Persistence (ADR-022) ---------------------------------------------
+    // --- Persistence ---------------------------------------------
 
     /// The VFS mutation counter. The host re-persists whenever this advances
     /// past the value it last stored (idle → no I/O).
@@ -305,7 +253,7 @@ impl Kernel {
         self.mounts.mount(prefix, d);
     }
 
-    // --- Content-addressed persistence (ADR-022) ---------------------------
+    // --- Content-addressed persistence ---------------------------
 
     /// The durable directory tree + metadata + file chunk-hash lists, serialized
     /// as a manifest for the host to store as the persistence root.
@@ -324,7 +272,7 @@ impl Kernel {
         self.vfs.chunk_bytes_hex(hex)
     }
 
-    // --- Demand paging (ADR-022): residency queries ------------------------
+    // --- Demand paging: residency queries ------------------------
     // Boot restores only the manifest, so a persisted file's chunk bytes are
     // absent until first touched. Before a read/write the host asks which chunks
     // it must fetch from the persistence backend and `load_chunk` in.
@@ -357,22 +305,6 @@ impl Kernel {
         }
     }
 
-    /// Hex hashes of the non-resident chunks of the entry `argv` resolves to. The
-    /// in-kernel resolver reads a spawn entry's bytes to parse its shebang/kind, so
-    /// a directly-executed *persisted* script must be paged in first; the host
-    /// calls this before `spawn` and pages the result in. Resolution here is
-    /// path-only (any shebang read is best-effort and swallowed), so a non-resident
-    /// entry still yields its path. Empty if resident or unresolvable.
-    pub fn spawn_missing_chunks(&self, argv: &[String], env: &[(String, String)], cwd: &str) -> Vec<String> {
-        match resolver::resolve_invocation(&self.vfs, cwd, argv, env, DEFAULT_PATH) {
-            Ok(inv) => match self.vfs.resolve(&inv.entry) {
-                Ok(ino) => self.vfs.missing_file_chunks(ino),
-                Err(_) => Vec::new(),
-            },
-            Err(_) => Vec::new(),
-        }
-    }
-
     /// Load a chunk's bytes into the store at boot; returns its verified hex
     /// hash so the host can detect a corrupt/misfiled block.
     pub fn load_chunk(&mut self, bytes: Vec<u8>) -> String {
@@ -385,7 +317,7 @@ impl Kernel {
         self.vfs.hydrate_manifest(bytes)
     }
 
-    // --- Snapshots + mark-sweep GC (ADR-022, Stage 4) ----------------------
+    // --- Snapshots + mark-sweep GC ----------------------
 
     /// Capture a named snapshot of the durable tree, retained until destroyed.
     pub fn snapshot_create(&mut self, name: &str) -> SysResult<()> {
@@ -434,11 +366,8 @@ impl Kernel {
         self.vfs.snap_import(bytes)
     }
 
-    /// Resolve an invocation (interpreter + entry + import graph), register a
-    /// process, create its syscall context, and wire its stdio per `plan`. Does
-    /// **not** start a worker — that is the host's job (`otf:spawn`), which uses
-    /// the returned graph. INV-2: all resolution, stdio binding, and
-    /// process-table state is decided here.
+    /// Register a process, create its syscall context and wire its stdio per
+    /// `plan`. Loading the program image is the ELF loader's job (M1).
     #[allow(clippy::too_many_arguments)] // a process is defined by exactly these inputs
     pub fn spawn(
         &mut self,
@@ -446,24 +375,18 @@ impl Kernel {
         env: Vec<(String, String)>,
         cwd: String,
         start_time: u64,
-        caps: Option<CapabilitySet>,
         ppid: Pid,
         pgid: Option<Pid>,
         ctty: Option<TtyId>,
         plan: StdioPlan,
-    ) -> Result<Spawned, SpawnError> {
-        // Fork-bomb guard (INV-6/ADR-020): refuse once the live-process cap is
+    ) -> Result<Pid, SpawnError> {
+        // Fork-bomb guard: refuse once the live-process cap is
         // reached, before doing any resolution work. `EAGAIN`-shaped, like POSIX
         // `fork` under `RLIMIT_NPROC`.
         if self.processes.live_count() >= self.limits.max_procs {
             return Err(SpawnError::LimitExceeded);
         }
-        // Capabilities are inherited like POSIX credentials (ADR-024): `None`
-        // means "the parent's set" (a denied-network guest cannot shell out to
-        // regain it); an explicit set is host policy at the trust boundary. An
-        // unknown/host ppid inherits the ordinary-program default.
-        let caps = caps.unwrap_or_else(|| self.child_caps(ppid));
-        // Process-group placement (POSIX setpgid shape, ADR-025): `None`
+        // Process-group placement (POSIX setpgid shape): `None`
         // inherits the parent's group (or becomes a leader when the parent is
         // unknown); `Some(0)` becomes a leader of a new group (the pipeline
         // head); `Some(p)` joins group `p` (the rest of the pipeline).
@@ -479,12 +402,6 @@ impl Kernel {
             None => self.contexts.get(&ppid).map(|c| c.ctty).unwrap_or(NO_TTY),
             Some(id) => id,
         };
-        let inv = resolver::resolve_invocation(&self.vfs, &cwd, &argv, &env, DEFAULT_PATH)
-            .map_err(SpawnError::Resolve)?;
-        let graph = resolver::resolve_graph(&self.vfs, &inv.entry).map_err(SpawnError::Resolve)?;
-        // A `#!` shebang rewrites argv (the interpreter + the script slide in); use
-        // the invocation's argv so the process — and `sys.argv` inside it — reflect it.
-        let argv = inv.argv;
         let pid = self.processes.create(SpawnRequest {
             ppid,
             pgid,
@@ -492,35 +409,17 @@ impl Kernel {
             env: env.clone(),
             cwd: cwd.clone(),
             start_time,
-            caps: caps.clone(),
         });
         let mut ctx =
-            ProcessCtx::new(pid, argv.clone(), env, cwd, caps, ctty, self.limits.max_open_fds);
+            ProcessCtx::new(pid, argv, env, cwd, ctty, self.limits.max_open_fds);
         // Apply the stdio plan (redirects / pipe ends). A binding failure (e.g. a
         // missing input file) fails the spawn cleanly.
         if let Err(e) = Self::apply_stdio(&mut ctx, &mut self.vfs, &mut self.pipes, &plan) {
             self.processes.remove(pid);
-            return Err(SpawnError::Resolve(ResolveError::Io(e)));
+            return Err(SpawnError::Stdio(e));
         }
-        let net_egress = ctx.caps.net_egress;
         self.contexts.insert(pid, ctx);
-        Ok(Spawned {
-            pid,
-            interpreter: inv.interpreter,
-            graph,
-            argv,
-            net_egress,
-        })
-    }
-
-    /// The capability set a child of `ppid` inherits when the spawn names none
-    /// (ADR-024): the parent's live set, or the ordinary-program default when
-    /// the parent is unknown (a host/client spawn).
-    pub fn child_caps(&self, ppid: Pid) -> CapabilitySet {
-        self.contexts
-            .get(&ppid)
-            .map(|c| c.caps.clone())
-            .unwrap_or_default()
+        Ok(pid)
     }
 
     fn apply_stdio(
@@ -547,7 +446,7 @@ impl Kernel {
         Ok(())
     }
 
-    /// Open a fresh IPC pipe (`otf:ipc_open`); the returned id is referenced by a
+    /// Open a fresh IPC pipe (`pipe_open`); the returned id is referenced by a
     /// [`StdioPlan`] to wire two processes together.
     pub fn pipe_open(&mut self) -> PipeId {
         self.pipes.open()
@@ -560,7 +459,7 @@ impl Kernel {
         let ctx = self.contexts.get_mut(&pid).ok_or(Errno::Badf)?;
         let outcome = ctx.fd_write(&mut self.vfs, &mut self.pipes, fd, data)?;
         // A pipe write is reported as such: it is the one case that can be short
-        // (bounded buffer, ADR-023) and the host parks the remainder.
+        // (bounded buffer) and the host parks the remainder.
         if let WriteOutcome::Pipe(nwritten) = outcome {
             return Ok(WriteEffect::Pipe { nwritten });
         }
@@ -706,7 +605,7 @@ impl Kernel {
         }
     }
 
-    // ---- process groups & the foreground pgrp (job control, ADR-025) ---------
+    // ---- process groups & the foreground pgrp (job control) ---------
 
     /// `tcsetpgrp`: make `pgid` terminal `id`'s foreground process group — the
     /// group ^C/^Z/SIGWINCH are delivered to. `0` returns the terminal to the
@@ -752,12 +651,12 @@ impl Kernel {
             }
         }
         // Free any ports the process was listening on so a crashed/killed server
-        // releases its port and pending clients see EOF (ADR-021, INV-6).
+        // releases its port and pending clients see EOF.
         self.ports.reap_pid(pid);
         self.processes.set_exited(pid, code)
     }
 
-    /// `otf:kill`: signal a process. `SIGKILL`/`SIGTERM` mark it exited with the
+    /// Signal a process. `SIGKILL`/`SIGTERM` mark it exited with the
     /// conventional 128+signal code; the host then `terminate()`s its worker.
     /// Returns `false` if the pid is unknown.
     pub fn kill(&mut self, pid: Pid, signal: i32) -> bool {
@@ -767,7 +666,7 @@ impl Kernel {
         self.mark_exited(pid, 128 + signal)
     }
 
-    /// A watchdog/limit kill (INV-6, ADR-020): record the honest *why* on the
+    /// A watchdog/limit kill: record the honest *why* on the
     /// process record, then mark it exited with `code`. The host follows with
     /// `worker.terminate()` exactly as for `kill`. Returns `false` if the pid
     /// is unknown.
@@ -794,59 +693,52 @@ impl Kernel {
         Some(code)
     }
 
-    // ---- otf:net_* — port-keyed loopback sockets (ADR-021) --------------------
+    // ---- the net calls — port-keyed loopback sockets --------------------
 
-    /// `otf:net_listen`: claim `port` for `pid` (gated by `OtfCall::NetListen`),
+    /// Claim `port` for `pid`,
     /// or assign a free ephemeral port when `port == 0`. `EADDRINUSE` if another
     /// process holds a requested port. Returns `(listener, bound_port)` — the
     /// handle the process passes to `net_accept`, plus the actually-bound port so
     /// the guest can report it via `server.address()`.
     pub fn net_listen(&mut self, pid: Pid, port: u16) -> SysResult<(ListenerId, u16)> {
-        let ctx = self.contexts.get(&pid).ok_or(Errno::Badf)?;
-        if !ctx.caps.allows(caps::OtfCall::NetListen) {
-            return Err(Errno::Notsup);
-        }
+        self.contexts.get(&pid).ok_or(Errno::Badf)?;
         self.ports.listen(pid, port)
     }
 
-    /// `otf:net_close`: release a listener `pid` owns, freeing its port at once —
+    /// Release a listener `pid` owns, freeing its port at once —
     /// the in-process `server.close()` path, so a probe-then-rebind on the same port
     /// (Vite's dev server) doesn't hit `EADDRINUSE`. Idempotent for an unknown
     /// handle; `EBADF` for one another process owns. Ports are also freed on reap.
     pub fn net_close(&mut self, pid: Pid, listener: ListenerId) -> SysResult<()> {
-        let ctx = self.contexts.get(&pid).ok_or(Errno::Badf)?;
-        if !ctx.caps.allows(caps::OtfCall::NetListen) {
-            return Err(Errno::Notsup);
-        }
+        self.contexts.get(&pid).ok_or(Errno::Badf)?;
         self.ports.close(pid, listener)
     }
 
-    /// `otf:net_connect`: loopback-connect `pid` to whoever listens on `port`,
+    /// Loopback-connect `pid` to whoever listens on `port`,
     /// binding the client-side connection fds into its table. `ECONNREFUSED` if
     /// nobody listens. This is the call the host-side injector drives on behalf of
-    /// an intercepted preview `fetch` (ADR-021); it is *not* outbound internet.
+    /// an intercepted preview `fetch`; it is *not* outbound internet.
     pub fn net_connect(&mut self, pid: Pid, port: u16) -> SysResult<Connection> {
         let ctx = self.contexts.get_mut(&pid).ok_or(Errno::Badf)?;
         self.ports.connect(&mut self.pipes, ctx, port)
     }
 
-    /// `otf:net_accept`: bind the next pending connection's server-side fds into
+    /// Bind the next pending connection's server-side fds into
     /// the listening process's table. `AcceptOutcome::WouldBlock` when the backlog
     /// is empty — the kernel worker parks and retries, exactly like a would-block
-    /// pipe read (ADR-016).
+    /// pipe read.
     pub fn net_accept(&mut self, pid: Pid, listener: ListenerId) -> SysResult<AcceptOutcome> {
         let ctx = self.contexts.get_mut(&pid).ok_or(Errno::Badf)?;
         self.ports.accept(&mut self.pipes, ctx, listener)
     }
 
     /// Register a context-only "host" process (no backing worker) for the network
-    /// injector (ADR-021). It owns the client ends of injected preview
+    /// injector. It owns the client ends of injected preview
     /// connections and drives them through the ordinary `sys_read`/`sys_write`/
     /// `sys_close` path, so the injector needs no special data-path API — it is
     /// just a process the host, not a guest worker, speaks for. Not resolved from
     /// the VFS and never scheduled.
     pub fn register_host_process(&mut self) -> Pid {
-        let caps = CapabilitySet::default();
         let pid = self.processes.create(SpawnRequest {
             ppid: 0,
             pgid: 0,
@@ -854,11 +746,10 @@ impl Kernel {
             env: Vec::new(),
             cwd: "/".into(),
             start_time: 0,
-            caps: caps.clone(),
         });
         self.contexts.insert(
             pid,
-            ProcessCtx::new(pid, vec!["net-injector".into()], Vec::new(), "/".into(), caps, NO_TTY, self.limits.max_open_fds),
+            ProcessCtx::new(pid, vec!["net-injector".into()], Vec::new(), "/".into(), NO_TTY, self.limits.max_open_fds),
         );
         pid
     }
@@ -944,7 +835,7 @@ impl Kernel {
         ctx.fd_close(&mut self.vfs, &mut self.pipes, fd)
     }
 
-    /// `fd_seek` for a guest; `whence` is the raw WASI value (0=set, 1=cur, 2=end).
+    /// `fd_seek` for a guest; `whence` is the raw `lseek` value (0=set, 1=cur, 2=end).
     /// Returns the new absolute offset.
     pub fn sys_seek(&mut self, pid: Pid, fd: Fd, offset: i64, whence: u8) -> SysResult<u64> {
         let whence = syscall::Whence::from_raw(whence)?;
@@ -990,7 +881,7 @@ impl Kernel {
     }
 
     /// Set the kernel's wall clock (ms since epoch). The kernel is clock-less
-    /// (ADR-020); the host stamps this before a mutation so inode mtimes/ctimes
+    ///; the host stamps this before a mutation so inode mtimes/ctimes
     /// reflect real time rather than 0.
     pub fn set_time(&mut self, now_ms: f64) {
         self.vfs.set_time(now_ms as u64);
@@ -1115,18 +1006,6 @@ impl Kernel {
             .collect()
     }
 
-    // ---- shell (wsh) parse + glob, kept kernel-authoritative ----
-
-    /// Parse a command line into a `wsh` [`shell::Script`].
-    pub fn shell_parse(&self, line: &str) -> Result<shell::Script, shell::ParseError> {
-        shell::parse(line)
-    }
-
-    /// Expand a glob pattern against the VFS relative to `cwd`.
-    pub fn glob(&self, cwd: &str, pattern: &str) -> Vec<String> {
-        shell::glob(&self.vfs, cwd, pattern)
-    }
-
     /// Resolve `target` against `cwd` for a `cd`: returns the normalized absolute
     /// path if it exists and is a directory, else an error.
     pub fn resolve_dir(&self, cwd: &str, target: &str) -> SysResult<String> {
@@ -1144,7 +1023,7 @@ mod tests {
     use super::*;
 
     fn boot() -> Kernel {
-        Kernel::boot().0
+        Kernel::boot()
     }
 
     fn argv(v: &[&str]) -> Vec<String> {
@@ -1158,44 +1037,20 @@ mod tests {
             vec![],
             "/".into(),
             0,
-            None,
             0,
             None,
             Some(crate::PRIMARY_TTY),
             StdioPlan::default(),
         )
         .unwrap()
-        .pid
     }
 
-    #[test]
-    fn boot_returns_version_handshake() {
-        let (_kernel, hs) = Kernel::boot();
-        assert_eq!(hs.version, VERSION);
-        assert_eq!(hs.abi, "wasi-preview-1+otf-1");
-    }
-
-    #[test]
-    fn spawn_resolves_graph_and_registers_process() {
-        let mut k = boot();
-        // Programs are single self-contained modules — the kernel hands back one
-        // module (the entry) and never walks an import graph.
-        k.fs_write("/proj/main.js", b"console.log('x')").unwrap();
-        let spawned = k
-            .spawn(argv(&["js", "main.js"]), vec![], "/proj".into(), 0, None, 0, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap();
-        assert_eq!(spawned.graph.entry, "/proj/main.js");
-        assert_eq!(spawned.graph.modules.len(), 1);
-        assert!(k.processes.contains(spawned.pid));
-    }
-
-    fn try_spawn_main(k: &mut Kernel) -> Result<Spawned, SpawnError> {
+    fn try_spawn_main(k: &mut Kernel) -> Result<Pid, SpawnError> {
         k.spawn(
             argv(&["js", "main.js"]),
             vec![],
             "/".into(),
             0,
-            None,
             0,
             None,
             Some(crate::PRIMARY_TTY),
@@ -1206,14 +1061,14 @@ mod tests {
     #[test]
     fn process_count_cap_refuses_forkbomb() {
         // Boot with a tiny cap so the fork-bomb guard is reachable in a unit test.
-        let (mut k, _) = Kernel::boot_with_limits(limits::ResourceLimits {
+        let mut k = Kernel::boot_with_limits(limits::ResourceLimits {
             max_procs: 2,
             ..Default::default()
         });
         k.fs_write("/main.js", b"console.log('x')").unwrap();
 
-        let p1 = try_spawn_main(&mut k).unwrap().pid;
-        let _p2 = try_spawn_main(&mut k).unwrap().pid;
+        let p1 = try_spawn_main(&mut k).unwrap();
+        let _p2 = try_spawn_main(&mut k).unwrap();
         // Third spawn is over the cap → EAGAIN-shaped refusal, before resolution.
         assert_eq!(try_spawn_main(&mut k).unwrap_err(), SpawnError::LimitExceeded);
 
@@ -1221,15 +1076,6 @@ mod tests {
         // p1 (now a zombie, not yet reaped) frees a slot for a new spawn.
         k.mark_exited(p1, 0);
         assert!(try_spawn_main(&mut k).is_ok(), "zombie must not count as live");
-    }
-
-    #[test]
-    fn spawn_missing_entry_errors() {
-        let mut k = boot();
-        let err = k
-            .spawn(argv(&["js", "nope.js"]), vec![], "/".into(), 0, None, 0, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap_err();
-        assert!(matches!(err, SpawnError::Resolve(ResolveError::NotFound(_))));
     }
 
     #[test]
@@ -1255,7 +1101,7 @@ mod tests {
 
     #[test]
     fn host_processes_talk_over_a_port_via_kernel_net() {
-        // Drives the wasm-facing Kernel net API (ADR-021) end to end using two
+        // Drives the wasm-facing Kernel net API end to end using two
         // context-only host processes — the same path the injector uses.
         let mut k = boot();
         let server = k.register_host_process();
@@ -1315,9 +1161,8 @@ mod tests {
         let mut k = boot();
         let a = spawn_main(&mut k, "");
         let b = k
-            .spawn(argv(&["js", "main.js"]), vec![], "/".into(), 0, None, 0, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap()
-            .pid;
+            .spawn(argv(&["js", "main.js"]), vec![], "/".into(), 0, 0, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
+            .unwrap();
         assert_ne!(a, b);
         assert_eq!(k.sys_write(a, FD_STDOUT, b"A").unwrap(), WriteEffect::Stdout(b"A".to_vec()));
         assert_eq!(k.sys_write(b, FD_STDOUT, b"B").unwrap(), WriteEffect::Stdout(b"B".to_vec()));
@@ -1347,9 +1192,8 @@ mod tests {
 
     fn spawn_with(k: &mut Kernel, name: &str, plan: StdioPlan) -> Pid {
         k.fs_write(&format!("/{name}"), b"").unwrap();
-        k.spawn(argv(&["js", name]), vec![], "/".into(), 0, None, 0, None, Some(crate::PRIMARY_TTY), plan)
+        k.spawn(argv(&["js", name]), vec![], "/".into(), 0, 0, None, Some(crate::PRIMARY_TTY), plan)
             .unwrap()
-            .pid
     }
 
     #[test]
@@ -1385,27 +1229,23 @@ mod tests {
         }
         // Pipeline shape: the head becomes a leader (Some(0)); the rest join it.
         let head = k
-            .spawn(argv(&["js", "a.js"]), vec![], "/".into(), 0, None, 0, Some(0), Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap()
-            .pid;
+            .spawn(argv(&["js", "a.js"]), vec![], "/".into(), 0, 0, Some(0), Some(crate::PRIMARY_TTY), StdioPlan::default())
+            .unwrap();
         assert_eq!(k.proc_pgid(head), head, "Some(0) makes a new group, leader = self");
         let stage2 = k
-            .spawn(argv(&["js", "b.js"]), vec![], "/".into(), 0, None, 0, Some(head), Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap()
-            .pid;
+            .spawn(argv(&["js", "b.js"]), vec![], "/".into(), 0, 0, Some(head), Some(crate::PRIMARY_TTY), StdioPlan::default())
+            .unwrap();
         assert_eq!(k.proc_pgid(stage2), head, "Some(p) joins group p");
         // A child spawned with None inherits its parent's group (an exec'd
         // grandchild lands in the pipeline's group → foreground ^C reaches it).
         let grandchild = k
-            .spawn(argv(&["js", "c.js"]), vec![], "/".into(), 0, None, stage2, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap()
-            .pid;
+            .spawn(argv(&["js", "c.js"]), vec![], "/".into(), 0, stage2, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
+            .unwrap();
         assert_eq!(k.proc_pgid(grandchild), head, "None inherits the parent's group");
         // No known parent + None → its own leader.
         let solo = k
-            .spawn(argv(&["js", "d.js"]), vec![], "/".into(), 0, None, 0, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap()
-            .pid;
+            .spawn(argv(&["js", "d.js"]), vec![], "/".into(), 0, 0, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
+            .unwrap();
         assert_eq!(k.proc_pgid(solo), solo);
 
         // The delivery set is the live members; zombies drop out.
@@ -1423,30 +1263,6 @@ mod tests {
         assert_eq!(k.tty_foreground(crate::PRIMARY_TTY), head);
         k.tty_set_foreground(crate::PRIMARY_TTY, 0);
         assert_eq!(k.tty_foreground(crate::PRIMARY_TTY), 0);
-    }
-
-    #[test]
-    fn capabilities_inherit_from_the_parent_unless_overridden() {
-        let mut k = boot();
-        k.fs_write("/agent.js", b"").unwrap();
-        k.fs_write("/child.js", b"").unwrap();
-        // Host policy denies network to the agent at the trust boundary…
-        let denied = CapabilitySet { net_egress: false, ..CapabilitySet::default() };
-        let agent = k
-            .spawn(argv(&["js", "agent.js"]), vec![], "/".into(), 0, Some(denied), 0, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap();
-        assert!(!agent.net_egress);
-        // …and the agent cannot shell out to regain it: a child spawned with no
-        // explicit set inherits the parent's (ADR-024).
-        let child = k
-            .spawn(argv(&["js", "child.js"]), vec![], "/".into(), 0, None, agent.pid, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap();
-        assert!(!child.net_egress, "a denied parent's child must not regain egress");
-        // A child of an unknown/host ppid gets the ordinary default (allowed).
-        let fresh = k
-            .spawn(argv(&["js", "child.js"]), vec![], "/".into(), 0, None, 0, None, Some(crate::PRIMARY_TTY), StdioPlan::default())
-            .unwrap();
-        assert!(fresh.net_egress);
     }
 
     #[test]
@@ -1488,7 +1304,7 @@ mod tests {
         );
 
         // Fill to capacity in one go; a further write is accepted as 0 bytes
-        // ("park me"), never buffered beyond the cap (ADR-023).
+        // ("park me"), never buffered beyond the cap.
         let big = vec![b'x'; PIPE_CAPACITY + 1];
         assert_eq!(
             k.sys_write(w, FD_STDOUT, &big).unwrap(),
@@ -1521,7 +1337,7 @@ mod tests {
 
         assert_eq!(k.sys_write(w, FD_STDOUT, b"early").unwrap(), WriteEffect::Pipe { nwritten: 5 });
         // The reader exits (its fds close) → the pipe is broken for the writer:
-        // EPIPE, exactly the `yes | head -1` shape (ADR-023). Buffered bytes the
+        // EPIPE, exactly the `yes | head -1` shape. Buffered bytes the
         // reader never consumed do not resurrect the pipe.
         k.mark_exited(r, 0);
         assert_eq!(k.sys_write(w, FD_STDOUT, b"late"), Err(Errno::Pipe));
@@ -1634,9 +1450,8 @@ mod tests {
     // Spawn `main.js` attached to a specific controlling terminal (multi-PTY).
     fn spawn_main_on(k: &mut Kernel, ctty: TtyId) -> Pid {
         k.fs_write("/main.js", b"").unwrap();
-        k.spawn(argv(&["js", "main.js"]), vec![], "/".into(), 0, None, 0, None, Some(ctty), StdioPlan::default())
+        k.spawn(argv(&["js", "main.js"]), vec![], "/".into(), 0, 0, None, Some(ctty), StdioPlan::default())
             .unwrap()
-            .pid
     }
 
     #[test]
@@ -1678,9 +1493,8 @@ mod tests {
         // A child spawned with ctty=None inherits the parent's terminal.
         k.fs_write("/child.js", b"").unwrap();
         let child = k
-            .spawn(argv(&["js", "child.js"]), vec![], "/".into(), 0, None, parent, None, None, StdioPlan::default())
-            .unwrap()
-            .pid;
+            .spawn(argv(&["js", "child.js"]), vec![], "/".into(), 0, parent, None, None, StdioPlan::default())
+            .unwrap();
         assert_eq!(k.proc_ctty(child), t2);
     }
 
@@ -1695,16 +1509,6 @@ mod tests {
         assert_eq!(k.sys_read(pid, 0, 64).unwrap(), ReadResult::Eof);
         // The primary terminal is permanent.
         assert!(!k.close_tty(PRIMARY_TTY));
-    }
-
-    #[test]
-    fn shell_parse_and_glob_through_kernel() {
-        let mut k = boot();
-        k.fs_write("/proj/a.rs", b"").unwrap();
-        k.fs_write("/proj/b.rs", b"").unwrap();
-        let script = k.shell_parse("echo hi | cat > f").unwrap();
-        assert_eq!(script.statements.len(), 1);
-        assert_eq!(k.glob("/proj", "*.rs"), vec!["a.rs", "b.rs"]);
     }
 
     #[test]

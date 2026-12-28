@@ -7,6 +7,10 @@ Notable changes to the WorkerOS website + live playground, built with the
 
 ## [Unreleased]
 
+### Removed
+- The live playground and the docs for the first design. The site now describes
+  the new direction in `SPEC.md`.
+
 ### Added
 - **Browser — a tabbed browser for servers running inside the OS.** An address like
   `localhost:3000` is a real process in WorkerOS listening on a port; there is no

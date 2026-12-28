@@ -1,0 +1,9 @@
+[package]
+name = "workeros-cpu"
+description = "AArch64 user-mode CPU emulator for WorkerOS."
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+authors.workspace = true
+

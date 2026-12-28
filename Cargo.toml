@@ -1,20 +1,15 @@
 [workspace]
 resolver = "2"
-members = [
-    "crates/workeros-kernel",
-    "crates/workeros-codec",
-    "crates/workeros-node-bundler",
-    "packages/workeros-web/wasm",
-]
+members = ["crates/workeros-cpu", "crates/workeros-kernel", "crates/workeros-cli", "crates/workeros-wasm"]
+exclude = ["crates/wsh-utils", "crates/wsh-grep"]
 
 [workspace.package]
 version = "0.0.0"
 edition = "2021"
 license = "Apache-2.0"
-repository = "https://github.com/opentf/workeros"
+repository = "https://github.com/Open-Tech-Foundation/WorkerOS"
 authors = ["Open Tech Foundation"]
 
 [profile.release]
-# Small, fast wasm.
 opt-level = "s"
 lto = true

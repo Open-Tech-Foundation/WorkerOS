@@ -1,56 +1,53 @@
-//! WASI Preview 1 error numbers.
+//! Error numbers, using the Linux arm64 values that guest programs expect.
 //!
-//! We use WASI's *exact* numeric values (INV-3): the kernel is a WASI host, so an
-//! unmodified `wasm32-wasi` guest must see the errno it expects. Only the subset
-//! the kernel actually returns is enumerated here; add variants as syscalls grow.
-//! Reference: WASI Preview 1 `errno` enum.
+//! Only the errors the kernel returns are listed. Add more as syscalls grow.
 
-/// A WASI errno. `Success` is 0; the rest match the WASI ABI numbering.
+/// A kernel error. `Success` is 0.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 #[repr(u16)]
 pub enum Errno {
     /// No error occurred.
     Success = 0,
     /// Address already in use — a `net_listen` on a port another process holds
-    /// (ADR-021).
-    Addrinuse = 3,
+    ///.
+    Addrinuse = 98,
     /// Resource temporarily unavailable — e.g. a spawn refused by the
-    /// process-count cap (POSIX `fork` under `RLIMIT_NPROC`). (ADR-020)
-    Again = 6,
+    /// process-count cap (POSIX `fork` under `RLIMIT_NPROC`).
+    Again = 11,
     /// Bad file descriptor.
-    Badf = 8,
+    Badf = 9,
     /// Connection refused — a `net_connect` to a port with no live listener
-    /// (ADR-021).
-    Connrefused = 14,
+    ///.
+    Connrefused = 111,
     /// File exists.
-    Exist = 20,
+    Exist = 17,
     /// Invalid argument.
-    Inval = 28,
+    Inval = 22,
     /// Is a directory.
-    Isdir = 31,
+    Isdir = 21,
     /// Too many levels of symbolic links (ELOOP) — symlink resolution exceeded
     /// the depth cap or formed a cycle.
-    Loop = 32,
-    /// Too many open files (`EMFILE`) — the per-process fd cap. (ADR-020)
-    Mfile = 33,
+    Loop = 40,
+    /// Too many open files (`EMFILE`) — the per-process fd cap.
+    Mfile = 24,
     /// Filename too long.
-    Nametoolong = 37,
+    Nametoolong = 36,
     /// Broken pipe (`EPIPE`) — a write to a pipe whose last read end is closed.
     /// The host applies the POSIX default disposition (SIGPIPE → kill) unless the
-    /// process catches SIGPIPE. (ADR-023)
-    Pipe = 64,
+    /// process catches SIGPIPE.
+    Pipe = 32,
     /// No such file or directory.
-    Noent = 44,
-    /// No space left on device — the VFS byte or inode quota is exhausted. (ADR-020)
-    Nospc = 51,
+    Noent = 2,
+    /// No space left on device — the VFS byte or inode quota is exhausted.
+    Nospc = 28,
     /// Not a directory or a symbolic link to a directory.
-    Notdir = 54,
+    Notdir = 20,
     /// Directory not empty.
-    Notempty = 55,
+    Notempty = 39,
     /// Not supported.
-    Notsup = 58,
+    Notsup = 95,
     /// Invalid seek.
-    Spipe = 70,
+    Spipe = 29,
 }
 
 impl Errno {
@@ -60,41 +57,37 @@ impl Errno {
     }
 }
 
-/// Result of a kernel operation that can fail with a WASI errno.
+/// Result of a kernel operation that can fail.
 pub type SysResult<T> = Result<T, Errno>;
 
 #[cfg(test)]
 mod tests {
     use super::*;
 
-    /// The raw values ARE the WASI Preview 1 ABI (INV-3): an unmodified
-    /// `wasm32-wasip1` binary maps them back through wasi-libc, so a wrong number
-    /// here surfaces as the wrong `errno` in a real guest. Pin every variant.
-    /// (Historical bug this guards against: `Mfile` was 41 — WASI's `nfile` —
-    /// so a guest saw `ENFILE` where POSIX promises `EMFILE`.)
+    /// Guests see these numbers, so a wrong one is a wrong `errno`. Pin them all.
     #[test]
-    fn raw_values_match_the_wasi_p1_abi() {
+    fn raw_values_match_linux_arm64() {
         for (e, raw) in [
             (Errno::Success, 0),
-            (Errno::Addrinuse, 3),
-            (Errno::Again, 6),
-            (Errno::Badf, 8),
-            (Errno::Connrefused, 14),
-            (Errno::Exist, 20),
-            (Errno::Inval, 28),
-            (Errno::Isdir, 31),
-            (Errno::Loop, 32),
-            (Errno::Mfile, 33),
-            (Errno::Nametoolong, 37),
-            (Errno::Noent, 44),
-            (Errno::Nospc, 51),
-            (Errno::Notdir, 54),
-            (Errno::Notempty, 55),
-            (Errno::Notsup, 58),
-            (Errno::Pipe, 64),
-            (Errno::Spipe, 70),
+            (Errno::Addrinuse, 98),
+            (Errno::Again, 11),
+            (Errno::Badf, 9),
+            (Errno::Connrefused, 111),
+            (Errno::Exist, 17),
+            (Errno::Inval, 22),
+            (Errno::Isdir, 21),
+            (Errno::Loop, 40),
+            (Errno::Mfile, 24),
+            (Errno::Nametoolong, 36),
+            (Errno::Noent, 2),
+            (Errno::Nospc, 28),
+            (Errno::Notdir, 20),
+            (Errno::Notempty, 39),
+            (Errno::Notsup, 95),
+            (Errno::Pipe, 32),
+            (Errno::Spipe, 29),
         ] {
-            assert_eq!(e.raw(), raw, "{e:?} must carry its WASI P1 value");
+            assert_eq!(e.raw(), raw, "{e:?} has the wrong value");
         }
     }
 }

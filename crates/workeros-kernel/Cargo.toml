@@ -1,6 +1,6 @@
 [package]
 name = "workeros-kernel"
-description = "WorkerOS kernel: Node-agnostic core — VFS, process table, WASI-shaped syscall dispatch, ring-buffer transport."
+description = "WorkerOS kernel: files, processes, pipes, loopback ports and terminals."
 version.workspace = true
 edition.workspace = true
 license.workspace = true

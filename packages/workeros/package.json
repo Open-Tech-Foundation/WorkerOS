@@ -1,0 +1,8 @@
+{
+  "name": "@opentf/workeros",
+  "version": "0.0.0",
+  "private": true,
+  "description": "JavaScript SDK for WorkerOS. Not usable yet: see SPEC.md, milestone M3.",
+  "license": "Apache-2.0",
+  "type": "module"
+}

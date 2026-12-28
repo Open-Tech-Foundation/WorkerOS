@@ -1,7 +1,7 @@
 //! The virtual filesystem: a `Vfs` trait and an in-memory inode-tree
-//! implementation (ARCHITECTURE.md §9, ADR-011).
+//! implementation .
 //!
-//! This is the single source of truth all WASI `path_*`/`fd_*` calls and the
+//! This is the single source of truth all file syscalls and the
 //! (guest-side) Node `fs` shim bottom out at. v1 is in-memory; a later
 //! IndexedDB-backed implementation of the same trait adds persistence with no
 //! call-site changes — hence the trait boundary.
@@ -13,7 +13,7 @@
 //! holds its bytes. File descriptors are *not* modeled here — they are a process
 //! concept and live in the syscall layer ([`crate::syscall`]). The VFS instead
 //! tracks an `open_count` per inode so an inode unlinked while still open is kept
-//! alive until the last handle closes (POSIX-shaped, honest — INV-5).
+//! alive until the last handle closes (POSIX-shaped, honest).
 
 use crate::errno::{Errno, SysResult};
 use crate::hash::{sha256, Hash};
@@ -24,13 +24,13 @@ pub mod path;
 
 use mount::MountTable;
 
-/// Content-addressed chunk size (ADR-022). Files are split into chunks of this
+/// Content-addressed chunk size. Files are split into chunks of this
 /// size (the last may be shorter); each chunk is stored once by its SHA-256.
 /// 64 KiB keeps most source files to a single chunk while giving large-file
 /// edits sub-file delta granularity.
 const CHUNK_SIZE: usize = 64 * 1024;
 
-/// A refcounted, deduplicating store of content-addressed data chunks (ADR-022).
+/// A refcounted, deduplicating store of content-addressed data chunks.
 ///
 /// A chunk's identity is the SHA-256 of its bytes, so identical chunks — across
 /// files, and across snapshots — are stored exactly once. Refcounts track how
@@ -93,7 +93,7 @@ impl ChunkStore {
     }
 }
 
-/// A retained point-in-time capture of the durable tree (ADR-022, ZFS-style).
+/// A retained point-in-time capture of the durable tree.
 ///
 /// A snapshot is just the serialized manifest at capture time plus the flat set
 /// of chunk hashes it references. Creating one **increfs** every referenced
@@ -254,7 +254,7 @@ pub struct Metadata {
 /// a cwd *before* calling in.
 pub trait Vfs {
     /// Set the wall clock (ms since epoch) the VFS stamps into inode times. The
-    /// kernel is clock-less (ADR-020); the host supplies time before mutations.
+    /// kernel is clock-less; the host supplies time before mutations.
     fn set_time(&mut self, now_ms: u64);
     /// Whether any watcher is registered — mutation sites only record change
     /// events when this is true, so an unwatched OS pays nothing (`fs.watch`).
@@ -300,7 +300,7 @@ pub trait Vfs {
     fn rename(&mut self, from: &str, to: &str) -> SysResult<()>;
 
     /// Set a file's modification time (ms since epoch), following symlinks, as
-    /// `utimes(2)`. atime is not separately modeled (reported as mtime — INV-5),
+    /// `utimes(2)`. atime is not separately modeled (reported as mtime),
     /// so its argument is accepted but only mtime is stored; ctime is bumped to
     /// the current clock since this is a metadata change.
     fn utimes(&mut self, path: &str, atime_ms: u64, mtime_ms: u64) -> SysResult<()>;
@@ -319,7 +319,7 @@ pub trait Vfs {
     fn size(&self, ino: Ino) -> SysResult<u64>;
 
     /// Whether every content chunk of file `ino` is resident in memory (demand
-    /// paging, ADR-022). The in-kernel resolver reads a spawn entry's bytes with
+    /// paging). The in-kernel resolver reads a spawn entry's bytes with
     /// no host round-trip, so it must refuse a not-yet-paged-in entry rather than
     /// read it half-materialized. Defaults to `true` for non-paging Vfs impls.
     fn file_fully_resident(&self, _ino: Ino) -> bool {
@@ -345,24 +345,24 @@ pub struct OpenOptions {
 pub struct MemVfs {
     slots: Vec<Option<Inode>>,
     free: Vec<Ino>,
-    /// Total bytes stored across all files (the `vfs_max_bytes` accounting, ADR-020).
+    /// Total bytes stored across all files (the `vfs_max_bytes` accounting).
     used_bytes: u64,
     /// Live inode count (files + dirs, incl. root) — the `vfs_max_inodes` accounting.
     inode_count: usize,
     /// Storage quota: byte and inode ceilings. Breach → `ENOSPC`.
     max_bytes: u64,
     max_inodes: usize,
-    /// Monotonic mutation counter (ADR-022). Bumped on every content/structure
+    /// Monotonic mutation counter. Bumped on every content/structure
     /// change so the host write-behind layer knows when a re-snapshot is due.
     /// A dumb "something changed" signal — it does not distinguish persistent
     /// from ephemeral changes (the snapshot walk prunes ephemeral paths anyway).
     generation: u64,
     /// The wall clock (ms since epoch) stamped into inode times, set by the host
-    /// before mutations (the kernel has no clock of its own — ADR-020).
+    /// before mutations (the kernel has no clock of its own).
     now: u64,
-    /// The content-addressed chunk store backing file data (ADR-022).
+    /// The content-addressed chunk store backing file data.
     store: ChunkStore,
-    /// Named snapshots, retained until explicitly destroyed (ADR-022).
+    /// Named snapshots, retained until explicitly destroyed.
     snapshots: BTreeMap<String, Snapshot>,
     /// The rolling auto-snapshot ring (oldest at front); capped at [`AUTO_RING`].
     auto: VecDeque<(u64, Snapshot)>,
@@ -389,7 +389,7 @@ impl MemVfs {
         Self::with_limits(r.vfs_max_bytes, r.vfs_max_inodes)
     }
 
-    /// A fresh filesystem with explicit storage caps (ADR-020). The host-override
+    /// A fresh filesystem with explicit storage caps. The host-override
     /// path (post-v1) constructs the VFS through here.
     pub fn with_limits(max_bytes: u64, max_inodes: usize) -> Self {
         MemVfs {
@@ -411,7 +411,7 @@ impl MemVfs {
         }
     }
 
-    /// Materialize a file's bytes by concatenating its chunks (ADR-022).
+    /// Materialize a file's bytes by concatenating its chunks.
     fn materialize(&self, chunks: &[Hash], size: u64) -> Vec<u8> {
         let mut out = Vec::with_capacity(size as usize);
         for h in chunks {
@@ -432,7 +432,7 @@ impl MemVfs {
             .collect()
     }
 
-    /// The current mutation counter (ADR-022). The host persists a fresh
+    /// The current mutation counter. The host persists a fresh
     /// snapshot whenever this advances past the last-persisted value.
     pub fn generation(&self) -> u64 {
         self.generation
@@ -468,7 +468,7 @@ impl MemVfs {
             .ok_or(Errno::Badf)
     }
 
-    /// Allocate an inode, enforcing the inode quota (ADR-020). Returns `ENOSPC`
+    /// Allocate an inode, enforcing the inode quota. Returns `ENOSPC`
     /// when the filesystem already holds `max_inodes` live inodes.
     fn alloc(&mut self, inode: Inode) -> SysResult<Ino> {
         if self.inode_count >= self.max_inodes {
@@ -667,7 +667,7 @@ impl MemVfs {
     }
 }
 
-// --- Content-addressed persistence: manifest + chunk access (ADR-022) -------
+// --- Content-addressed persistence: manifest + chunk access -------
 //
 // The durable filesystem persists as a *content-addressed store* (the ZFS/git
 // model): file data lives as compressed chunks keyed by SHA-256 in the host's
@@ -677,8 +677,8 @@ impl MemVfs {
 // host persists only *new* chunk hashes on each flush (delta writes), identical
 // chunks are stored once (dedup), and snapshots (Stage 4) are just retained
 // manifests sharing chunks by reference (copy-on-write). The kernel owns all of
-// this (INV-2); the host is a dumb block store that compresses and stores bytes
-// by key. See ADR-022.
+// this; the host is a dumb block store that compresses and stores bytes
+// by key.
 //
 // Manifest wire format: `b"WOM1"` + version, then a pre-order sequence of entry
 // records. Each: u8 type (0=dir,1=file,2=symlink), u32+path, u64 mtime/ctime/
@@ -688,7 +688,7 @@ impl MemVfs {
 const MANIFEST_MAGIC: &[u8; 4] = b"WOM1";
 const MANIFEST_VERSION: u8 = 1;
 
-/// Snapshot-set wire format (ADR-022, Stage 4): `b"WOSN"` + version, then a
+/// Snapshot-set wire format: `b"WOSN"` + version, then a
 /// `u64 snap_seq`, a `u32` count, and that many records — `u8 kind` (0=named:
 /// `u32+name`; 1=auto: `u64 id`), `u64 created`, `u32+manifest` (a `WOM1` blob).
 const SNAPSET_MAGIC: &[u8; 4] = b"WOSN";
@@ -696,7 +696,7 @@ const SNAPSET_VERSION: u8 = 1;
 
 impl MemVfs {
     /// Serialize the durable directory tree + metadata + file chunk-hash lists
-    /// to a manifest blob (ADR-022). Ephemeral subtrees (per `mounts`) are
+    /// to a manifest blob. Ephemeral subtrees (per `mounts`) are
     /// excluded. Does **not** include chunk bytes — those persist separately in
     /// the host block store, keyed by hash.
     pub fn manifest(&self, mounts: &MountTable) -> Vec<u8> {
@@ -754,7 +754,7 @@ impl MemVfs {
         }
     }
 
-    /// The set of chunk hashes referenced by durable files (ADR-022), as hex —
+    /// The set of chunk hashes referenced by durable files, as hex —
     /// the host uses these to know which chunks to ensure-persisted and which
     /// stored chunks are now garbage (Stage 4 GC).
     pub fn referenced_chunks(&self, mounts: &MountTable) -> Vec<String> {
@@ -805,7 +805,7 @@ impl MemVfs {
         self.store.get(&h).map(|b| b.to_vec())
     }
 
-    /// Demand paging (ADR-022): the chunk hashes (hex) covering the byte range
+    /// Demand paging: the chunk hashes (hex) covering the byte range
     /// `[offset, offset+len)` of file `ino` that are **not yet resident** in the
     /// store. Boot hydrates only the manifest (tree + hash lists), so a file's
     /// chunks are absent until first touched; the host pages these in from the
@@ -938,7 +938,7 @@ impl MemVfs {
         }
     }
 
-    // --- Snapshots + mark-sweep GC (ADR-022, Stage 4) ----------------------
+    // --- Snapshots + mark-sweep GC ----------------------
 
     /// The flat, deduplicated set of chunk hashes the durable working tree
     /// currently references (a snapshot's content footprint at capture time).
@@ -1647,7 +1647,7 @@ impl Vfs for MemVfs {
         };
         let start = offset as usize;
         let new_size = old_size.max(offset + src.len() as u64);
-        // Quota (ADR-020) is on *logical* size (what the guest sees), so dedup
+        // Quota is on *logical* size (what the guest sees), so dedup
         // never lets a guest exceed its byte budget. A write past quota is
         // refused whole with `ENOSPC`.
         let growth = new_size - old_size;
@@ -1982,7 +1982,7 @@ mod tests {
         assert_eq!(vfs.resolve("/f/x").unwrap_err(), Errno::Notdir);
     }
 
-    // --- Persistence: snapshot / hydrate (ADR-022) --------------------------
+    // --- Persistence: snapshot / hydrate --------------------------
 
     /// Create `path` (with parents) holding `data`.
     fn write_file(vfs: &mut MemVfs, path: &str, data: &[u8]) {
@@ -2011,9 +2011,9 @@ mod tests {
         buf
     }
 
-    // --- Content-addressed storage (dedup / delta / COW, ADR-022) -----------
+    // --- Content-addressed storage (dedup / delta / COW) -----------
 
-    // --- Content-addressed persistence: manifest round-trip (ADR-022) -------
+    // --- Content-addressed persistence: manifest round-trip -------
 
     /// Round-trip a VFS through the content-addressed persistence path, the way
     /// the host does: serialize the manifest, copy the referenced chunks into a
@@ -2091,7 +2091,7 @@ mod tests {
         assert_eq!(vfs.hydrate_manifest(b"WOM1\x01\x09").unwrap_err(), Errno::Inval);
     }
 
-    // --- Snapshots + mark-sweep GC (ADR-022, Stage 4) -----------------------
+    // --- Snapshots + mark-sweep GC -----------------------
 
     /// Simulate a full reload the way the host does with snapshots: the block
     /// store carries every *live* chunk (working tree ∪ snapshots), and the

@@ -3,11 +3,10 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "WorkerOS website + live playground, built with the OTF Web framework.",
+  "description": "WorkerOS website, built with the OTF Web framework.",
   "dependencies": {
     "@opentf/web": "0.20.0",
-    "@opentf/web-docs": "0.17.0",
-    "@opentf/workeros-web": "*"
+    "@opentf/web-docs": "0.17.0"
   },
   "devDependencies": {
     "@opentf/web-cli": "1.18.0"
