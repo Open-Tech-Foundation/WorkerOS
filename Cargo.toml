@@ -11,5 +11,5 @@ repository = "https://github.com/Open-Tech-Foundation/WorkerOS"
 authors = ["Open Tech Foundation"]
 
 [profile.release]
-opt-level = "s"
+opt-level = 3 # 60 KB more to download (gzipped) than "s", and a good deal faster
 lto = true

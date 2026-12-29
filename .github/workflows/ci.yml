@@ -28,11 +28,13 @@ jobs:
           CARGO_TARGET_WASM32_WASIP1_RUNNER: node --no-warnings ${{ github.workspace }}/tests/toolchain/wasi-run.mjs
 
   qemu:
-    name: Compare with QEMU
+    name: Compare with QEMU, test in browsers
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: wasm32-unknown-unknown
       - uses: Swatinem/rust-cache@v2
       # Lets the container start ARM64 programs directly, for tests that use exec.
       - uses: docker/setup-qemu-action@v3
@@ -46,6 +48,11 @@ jobs:
       # A different seed on every run, printed so that a failure can be repeated.
       - run: tests/toolchain/cpudiff.sh 400000 $((GITHUB_RUN_NUMBER * 1000000))
       - run: tests/guest/run.sh
+        env:
+          KEEP: ${{ runner.temp }}/guest
+      - run: tests/browser/run.sh
+        env:
+          GUEST: ${{ runner.temp }}/guest
 
   coreutils:
     name: Coreutils

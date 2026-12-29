@@ -11,5 +11,4 @@ authors.workspace = true
 crate-type = ["cdylib"]
 
 [dependencies]
-workeros-cpu = { path = "../workeros-cpu" }
 workeros-kernel = { path = "../workeros-kernel" }

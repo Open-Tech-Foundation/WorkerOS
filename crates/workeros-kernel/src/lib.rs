@@ -13,6 +13,7 @@ pub mod errno;
 pub mod file;
 pub mod hash;
 pub mod host;
+pub mod hosted;
 pub mod limits;
 pub mod mm;
 pub mod signal;

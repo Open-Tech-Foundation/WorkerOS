@@ -24,6 +24,5 @@ dependencies = [
 name = "workeros-wasm"
 version = "0.0.0"
 dependencies = [
- "workeros-cpu",
  "workeros-kernel",
 ]

@@ -1,0 +1,21 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>WorkerOS terminal</title>
+    <link rel="icon" href="data:," />
+    <link rel="stylesheet" href="/xterm/css/xterm.css" />
+    <style>
+      html, body { height: 100%; margin: 0; background: #111; color: #ddd; font: 14px system-ui, sans-serif; }
+      body { display: flex; flex-direction: column; }
+      #terminal { flex: 1; min-height: 0; padding: 8px; }
+      #status { margin: 0; padding: 4px 12px; }
+    </style>
+  </head>
+  <body>
+    <div id="terminal"></div>
+    <p id="status" role="status">Starting…</p>
+    <script type="module" src="./main.js"></script>
+  </body>
+</html>

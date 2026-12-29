@@ -19,6 +19,7 @@ use crate::errno::{Errno, SysResult};
 use crate::hash::{sha256, Hash};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
+pub mod layer;
 pub mod mount;
 pub mod path;
 

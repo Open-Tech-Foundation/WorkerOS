@@ -7,9 +7,9 @@
 > A minimal, headless, Unix-like OS for browser workers, designed to run real
 > ARM64 programs unmodified: Node, Python, Go, Rust, Git and shells.
 
-**Status: in development.** dash, bash, our coreutils and Go programs run with the
-native runner: processes, threads, signals, pipes and terminals work. Nothing runs
-in a browser yet, and there is no networking. The design, plan and progress gates
+**Status: in development.** dash, bash, our coreutils and Go programs run in
+Chromium, Firefox and WebKit, with processes, threads, signals, pipes, terminals
+and saved files. Node and Python are next. There is no networking yet. The design, plan and progress gates
 are in [SPEC.md](SPEC.md); supported system calls are in
 [docs/syscalls.md](docs/syscalls.md).
 
@@ -30,6 +30,7 @@ are in [SPEC.md](SPEC.md); supported system calls are in
 | `crates/workeros-cli` | Native runner for tests and debugging |
 | `crates/wsh-utils`, `crates/wsh-grep` | Coreutils and `grep` |
 | `packages/workeros` | JavaScript SDK |
+| `examples/terminal` | bash in a browser tab |
 | `website` | Website |
 
 ## Develop
@@ -47,12 +48,19 @@ tests/guest/root.sh root
 cargo run --release -p workeros-cli -- run --root root /bin/bash
 ```
 
+Try it in a browser (needs the image below, Node and npm):
+
+```sh
+examples/terminal/run.sh    # then open http://localhost:8080/
+```
+
 Comparing with QEMU and Linux needs Docker and Go:
 
 ```sh
 docker build -t workeros-test-tools tests/toolchain
 tests/toolchain/cpudiff.sh 400000 1   # random instructions
 tests/guest/run.sh                    # C, Rust and Go programs, dash and bash
+tests/browser/run.sh                  # the same programs in three browsers
 ```
 
 ## Earlier design

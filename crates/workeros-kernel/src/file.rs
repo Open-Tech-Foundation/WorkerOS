@@ -43,6 +43,8 @@ pub enum Chan {
     Tty(u32),
     /// A child of this process changed state.
     Child(u32),
+    /// File contents were loaded, or files were saved.
+    Storage,
     /// A process sharing our memory released it (`vfork`).
     Vfork(u32),
 }

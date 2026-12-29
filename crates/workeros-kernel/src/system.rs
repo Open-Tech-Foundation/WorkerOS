@@ -8,6 +8,7 @@
 
 use crate::elf::{self, LoadError};
 use crate::errno::{Errno, SysResult};
+use crate::hosted::{Ended, Hosted};
 use crate::file::{Chan, Files, Kind, OpenFile, Pipe, Terminal, O_RDWR, O_WRONLY};
 use crate::host::{Host, Input, Stream};
 use crate::mm::{AddressSpace, FramePool, MapKind, Memory, Prot, WordKey, PAGE};
@@ -16,7 +17,8 @@ use crate::sys;
 use crate::tty::Winsize;
 use crate::vfs::{path, FileType, MemVfs, OpenOptions, Vfs};
 use std::cell::{Cell, RefCell};
-use std::collections::{BTreeMap, VecDeque};
+use crate::hash::Hash;
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::rc::Rc;
 use workeros_cpu::{Access, BlockCache, Cpu, Exit};
 
@@ -31,12 +33,14 @@ pub struct Config {
     pub max_threads: usize,
     /// Give the first program a terminal instead of plain streams.
     pub console: bool,
+    /// The host saves files, so `fsync` waits for it: see [`System::saved`].
+    pub saves: bool,
     /// Instructions a thread may run before another gets a turn.
     pub slice: u64,
 }
 impl Default for Config {
     fn default() -> Self {
-        Config { max_memory: 1 << 30, max_files: 1024, max_threads: 4096, console: false, slice: 50_000 }
+        Config { max_memory: 1 << 30, max_files: 1024, max_threads: 4096, console: false, saves: false, slice: 50_000 }
     }
 }
 
@@ -121,6 +125,8 @@ pub(crate) struct Thread {
     pub pending: Pending,
     /// When the current call gives up, on the monotonic clock.
     pub deadline: Option<u64>,
+    /// The file system change `fsync` waits to see saved.
+    pub save_point: Option<u64>,
     /// Bytes the current call has already written.
     pub progress: u64,
     /// On its `svc` instruction, about to repeat a call.
@@ -164,6 +170,15 @@ pub struct System {
     order: u64,
     init: u32,
     finished: Option<(u32, String)>,
+    /// Programs started by the host, and their ends of the streams.
+    pub(crate) hosted: BTreeMap<u32, Hosted>,
+    pub(crate) ended: VecDeque<Ended>,
+    /// File contents that programs wait for.
+    wanted: BTreeSet<Hash>,
+    /// Contents that could not be loaded; each fails one call.
+    broken: BTreeSet<Hash>,
+    pub(crate) saved_point: u64,
+    pub(crate) save_wanted: bool,
     /// Instructions run by all programs.
     pub executed: u64,
 }
@@ -207,6 +222,12 @@ impl System {
             order: 0,
             init: 0,
             finished: None,
+            hosted: BTreeMap::new(),
+            ended: VecDeque::new(),
+            wanted: BTreeSet::new(),
+            broken: BTreeSet::new(),
+            saved_point: 0,
+            save_wanted: false,
             executed: 0,
         }
     }
@@ -269,6 +290,16 @@ impl System {
             files.put(1, OpenFile::new(Kind::HostOutput(Stream::Out), "/dev/stdout", O_WRONLY), false);
             files.put(2, OpenFile::new(Kind::HostOutput(Stream::Err), "/dev/stderr", O_WRONLY), false);
         }
+        let argv = argv.iter().map(|s| s.as_bytes().to_vec()).collect();
+        let env: Vec<Vec<u8>> = env.iter().map(|s| s.as_bytes().to_vec()).collect();
+        let image = self.load_image("/", exe, argv, &env, host)?;
+        self.begin(id, "/", files, terminal, image);
+        self.init = id;
+        Ok(())
+    }
+
+    /// Add a process that is not anyone's child.
+    pub(crate) fn begin(&mut self, id: u32, cwd: &str, files: Files, terminal: Option<Rc<Terminal>>, image: Image) {
         let mut p = Process {
             ppid: 0,
             pgid: id,
@@ -276,7 +307,7 @@ impl System {
             space: 0,
             files,
             max_files: self.config.max_files,
-            cwd: "/".into(),
+            cwd: cwd.into(),
             umask: 0o022,
             exe: String::new(),
             argv: Vec::new(),
@@ -294,15 +325,53 @@ impl System {
             cpu_ns: 0,
             children_ns: 0,
         };
-        let argv: Vec<Vec<u8>> = argv.iter().map(|s| s.as_bytes().to_vec()).collect();
-        let env: Vec<Vec<u8>> = env.iter().map(|s| s.as_bytes().to_vec()).collect();
-        let image = self.load_image("/", exe, argv, &env, host)?;
         let mut t = Thread::new(id, id);
         self.become_image(&mut p, &mut t, image);
         self.procs.insert(id, p);
-        self.init = id;
         self.add_thread(t);
-        Ok(())
+    }
+
+    // ---- contents that are loaded on demand, and saving ----
+
+    /// Ask the host for file contents. An error means loading failed before.
+    pub(crate) fn want(&mut self, missing: Vec<Hash>) -> SysResult<bool> {
+        if missing.is_empty() {
+            return Ok(false);
+        }
+        if missing.iter().any(|h| self.broken.remove(h)) {
+            return Err(Errno::Io);
+        }
+        self.wanted.extend(missing);
+        Ok(true)
+    }
+
+    /// Make sure a whole file is loaded. Returns false if the host must load
+    /// contents first.
+    pub fn load_file(&mut self, ino: usize) -> SysResult<bool> {
+        let missing = self.vfs.missing_for_read(ino, 0, u64::MAX);
+        self.want(missing).map(|waits| !waits)
+    }
+
+    /// File contents the host should load now. Answer with [`System::loaded`].
+    pub fn take_wanted(&mut self) -> Vec<Hash> {
+        std::mem::take(&mut self.wanted).into_iter().collect()
+    }
+
+    /// Wake programs after loading contents. `failed` could not be loaded.
+    pub fn loaded(&mut self, failed: &[Hash]) {
+        self.broken.extend(failed);
+        self.wake(Chan::Storage);
+    }
+
+    /// Whether a program waits for its files to be saved.
+    pub fn take_save_wanted(&mut self) -> bool {
+        std::mem::take(&mut self.save_wanted)
+    }
+
+    /// The host saved the file system as it was at this `vfs.generation()`.
+    pub fn saved(&mut self, generation: u64) {
+        self.saved_point = generation;
+        self.wake(Chan::Storage);
     }
 
     pub(crate) fn add_thread(&mut self, t: Thread) {
@@ -390,6 +459,7 @@ impl System {
                         }
                         r => {
                             t.deadline = None;
+                            t.save_point = None;
                             t.progress = 0;
                             match r {
                                 Ok(v) => t.cpu.s.x[0] = v,
@@ -690,6 +760,7 @@ impl System {
         t.cpu.s.pc += 4;
         t.cpu.s.x[0] = if t.progress > 0 { t.progress } else { -(Errno::Intr as i64) as u64 };
         t.progress = 0;
+        t.save_point = None;
         if let Some(d) = t.deadline.take() {
             // Report the time that was left to sleep.
             let rem = match nr {
@@ -889,6 +960,9 @@ impl System {
             self.finished = Some((status, why));
             return;
         }
+        if self.hosted.contains_key(&pid) {
+            self.ended.push_back(Ended { pid, status, why });
+        }
         let collected = match self.procs.get(&parent) {
             None => false,
             Some(p) if p.status.is_some() => false,
@@ -923,7 +997,7 @@ impl System {
         // Programs see names as they were given; we open the real path.
         let mut name = name.to_string();
         let mut exe = self.program_path(cwd, &name).map_err(LoadError::Memory)?;
-        let mut file = self.read_program(&exe).map_err(LoadError::Memory)?;
+        let mut file = self.read_program(&exe)?;
         // `#!` scripts name their interpreter, which may be a script again.
         for depth in 0.. {
             if !file.starts_with(b"#!") {
@@ -947,17 +1021,16 @@ impl System {
             new.extend(argv.into_iter().skip(1));
             exe = self.program_path(cwd, &interp).map_err(LoadError::Memory)?;
             (argv, name) = (new, interp);
-            file = self.read_program(&exe).map_err(LoadError::Memory)?;
+            file = self.read_program(&exe)?;
         }
 
         let mut space = AddressSpace::default();
-        let interp = |s: &System, p: &str| s.read_program(p).map_err(LoadError::Memory);
         let mut build = |s: &mut System| -> Result<Image, LoadError> {
             let mut mem = Memory { space: &mut space, pool: &mut s.pool };
             let l = elf::load(&file, &mut mem, elf::PIE_BASE)?;
             let (mut entry, mut base) = (l.entry, 0);
             if let Some(p) = &l.interp {
-                let file = interp(s, p)?;
+                let file = s.read_program(p)?;
                 let mut mem = Memory { space: &mut space, pool: &mut s.pool };
                 entry = elf::load(&file, &mut mem, elf::INTERP_BASE)?.entry;
                 base = elf::INTERP_BASE;
@@ -988,13 +1061,16 @@ impl System {
         self.vfs.realpath(&path::normalize(cwd, name))
     }
 
-    fn read_program(&self, at: &str) -> SysResult<Vec<u8>> {
-        let m = self.vfs.stat(at)?;
+    fn read_program(&mut self, at: &str) -> Result<Vec<u8>, LoadError> {
+        let m = self.vfs.stat(at).map_err(LoadError::Memory)?;
         if m.file_type != FileType::File || m.mode & 0o111 == 0 {
-            return Err(Errno::Acces);
+            return Err(LoadError::Memory(Errno::Acces));
+        }
+        if self.want(self.vfs.missing_for_read(m.ino, 0, m.size)).map_err(LoadError::Memory)? {
+            return Err(LoadError::NotLoaded);
         }
         let mut data = vec![0; m.size as usize];
-        let n = self.vfs.read_at(m.ino, 0, &mut data)?;
+        let n = self.vfs.read_at(m.ino, 0, &mut data).map_err(LoadError::Memory)?;
         data.truncate(n);
         Ok(data)
     }
@@ -1090,6 +1166,7 @@ impl Thread {
             alt: AltStack::default(),
             pending: Pending::default(),
             deadline: None,
+            save_point: None,
             progress: 0,
             repeating: false,
             clear_tid: 0,

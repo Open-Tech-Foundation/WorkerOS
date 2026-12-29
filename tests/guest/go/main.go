@@ -17,11 +17,11 @@ import (
 
 func primes(n int) int {
 	ch := make(chan int)
-	go func() {
+	go func(out chan int) {
 		for i := 2; ; i++ {
-			ch <- i
+			out <- i
 		}
-	}()
+	}(ch)
 	p := 0
 	for i := 0; i < n; i++ {
 		p = <-ch

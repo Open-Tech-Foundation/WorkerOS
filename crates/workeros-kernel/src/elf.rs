@@ -29,6 +29,8 @@ pub enum LoadError {
     WrongMachine,
     Malformed(&'static str),
     Memory(Errno),
+    /// Its contents are not loaded yet: see `System::take_wanted`.
+    NotLoaded,
 }
 impl std::fmt::Display for LoadError {
     fn fmt(&self, f: &mut std::fmt::Formatter) -> std::fmt::Result {
@@ -37,6 +39,7 @@ impl std::fmt::Display for LoadError {
             LoadError::WrongMachine => write!(f, "not an ARM64 Linux program"),
             LoadError::Malformed(m) => write!(f, "damaged ELF file: {m}"),
             LoadError::Memory(e) => write!(f, "cannot map the program: {e:?}"),
+            LoadError::NotLoaded => write!(f, "the program is not loaded yet"),
         }
     }
 }

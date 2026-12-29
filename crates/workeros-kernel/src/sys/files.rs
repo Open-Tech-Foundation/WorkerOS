@@ -326,8 +326,10 @@ fn read_data(c: &mut Ctx, f: &Rc<OpenFile>, len: usize, at: Option<u64>) -> Resu
             Input::Pending => return Err(not_ready(f)),
         },
         Kind::File(ino) => {
+            let from = at.unwrap_or(f.pos.get());
+            c.load(c.s.vfs.missing_for_read(*ino, from, len as u64))?;
             buf = vec![0; len];
-            let n = c.s.vfs.read_at(*ino, at.unwrap_or(f.pos.get()), &mut buf)?;
+            let n = c.s.vfs.read_at(*ino, from, &mut buf)?;
             buf.truncate(n);
             if at.is_none() {
                 f.pos.set(f.pos.get() + n as u64);
@@ -393,6 +395,7 @@ fn write_data(c: &mut Ctx, f: &Rc<OpenFile>, data: &[u8], at: Option<u64>) -> Re
             if data.is_empty() {
                 return Ok(0);
             }
+            c.load(c.s.vfs.missing_for_change(*ino, from, len, None))?;
             c.stamp();
             let n = c.s.vfs.write_at(*ino, from, data)? as u64;
             if at.is_none() {
@@ -569,6 +572,7 @@ pub(super) fn ftruncate(c: &mut Ctx, a: &Args) -> Ret {
     let f = c.file(a[0])?;
     match f.kind {
         Kind::File(ino) if f.can_write() && a[1] as i64 >= 0 => {
+            c.load(c.s.vfs.missing_for_change(ino, a[1], 0, Some(a[1])))?;
             c.stamp();
             c.s.vfs.truncate(ino, a[1])?;
             Ok(0)
@@ -588,17 +592,25 @@ pub(super) fn truncate(c: &mut Ctx, a: &Args) -> Ret {
     if m.mode & 0o222 == 0 {
         return Err(Errno::Acces.into());
     }
+    c.load(c.s.vfs.missing_for_change(m.ino, a[1], 0, Some(a[1])))?;
     c.stamp();
     c.s.vfs.truncate(m.ino, a[1])?;
     Ok(0)
 }
 
-/// Writes reach the file system at once; saving it is the host's work.
+/// Writes reach the file system at once. If the host saves files, wait for that.
 pub(super) fn fsync(c: &mut Ctx, a: &Args) -> Ret {
     match c.file(a[0])?.kind {
-        Kind::File(_) | Kind::Dir(..) => Ok(0),
-        _ => Err(Errno::Inval.into()),
+        Kind::File(_) | Kind::Dir(..) => {}
+        _ => return Err(Errno::Inval.into()),
     }
+    let now = c.s.vfs.generation();
+    let point = *c.t.save_point.get_or_insert(now);
+    if !c.s.config.saves || c.s.saved_point >= point {
+        return Ok(0);
+    }
+    c.s.save_wanted = true;
+    Err(Stop::Wait(vec![Chan::Storage]))
 }
 pub(super) fn fdatasync(c: &mut Ctx, a: &Args) -> Ret {
     fsync(c, a)
@@ -1055,7 +1067,7 @@ pub(super) fn ioctl(c: &mut Ctx, a: &Args) -> Ret {
             if cmd == 0x5404 {
                 tty.flush();
             }
-            tty.termios = Termios::from_bytes(&b.try_into().unwrap());
+            tty.set_termios(Termios::from_bytes(&b.try_into().unwrap()));
         }
         // Output is never held back, so there is nothing to wait for.
         0x5409 if arg != 0 => {}

@@ -2,7 +2,15 @@
   "name": "@opentf/workeros",
   "version": "0.0.0",
   "private": true,
-  "description": "JavaScript SDK for WorkerOS. Not usable yet: see SPEC.md, milestone M3.",
+  "description": "Run real ARM64 programs in a browser tab: the JavaScript SDK for WorkerOS.",
   "license": "Apache-2.0",
-  "type": "module"
+  "type": "module",
+  "exports": {
+    ".": {
+      "types": "./src/index.d.ts",
+      "default": "./src/index.js"
+    },
+    "./workeros.wasm": "./workeros.wasm"
+  },
+  "files": ["src", "workeros.wasm"]
 }

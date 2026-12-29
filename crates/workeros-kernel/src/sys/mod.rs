@@ -12,7 +12,8 @@ mod tests;
 mod waiting;
 
 use crate::errno::{Errno, SysResult};
-use crate::file::OpenFile;
+use crate::file::{Chan, OpenFile};
+use crate::hash::Hash;
 use crate::host::Host;
 use crate::mm::Memory;
 use crate::system::{Process, Stop, System, Thread};
@@ -43,6 +44,10 @@ impl Ctx<'_> {
     }
     fn file(&mut self, fd: u64) -> SysResult<Rc<OpenFile>> {
         self.p().files.get(fd).cloned()
+    }
+    /// Wait until file contents are loaded.
+    fn load(&mut self, missing: Vec<Hash>) -> Result<(), Stop> {
+        if self.s.want(missing)? { Err(Stop::Wait(vec![Chan::Storage])) } else { Ok(()) }
     }
     /// Milliseconds since the epoch, for file times.
     fn stamp(&mut self) {

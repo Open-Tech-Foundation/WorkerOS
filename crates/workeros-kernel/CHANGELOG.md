@@ -14,6 +14,10 @@ a release yet, so everything lives under **Unreleased**.
   Copy-on-write `fork`, `vfork`, `execve` with `#!` scripts and dynamically linked
   programs, threads and futexes, signals with handlers, pipes, `poll`, `select`,
   `epoll`, `eventfd`, pseudoterminals and job control.
+- **Hosted programs** (`SPEC.md` M3): `System::spawn` runs programs side by side,
+  each with its own pipes or terminal for the embedding app.
+- File trees as layers over an image, contents loaded on first use, and `fsync` that
+  waits until the host has saved.
 - Files have permission bits. Snapshots keep them (manifest version 2).
 
 ### Changed
@@ -22,6 +26,7 @@ a release yet, so everything lives under **Unreleased**.
   and no longer resolves a program; the ELF loader does that from M1.
 - `Errno` uses Linux arm64 numbers instead of WASI's.
 - `Tty` keeps the full Linux terminal settings.
+- Text typed before a program turns off line editing is no longer lost.
 - Writing to a file rebuilds only the chunks that change.
 
 ### Removed

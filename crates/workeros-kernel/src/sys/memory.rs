@@ -38,6 +38,7 @@ pub(super) fn mmap(c: &mut Ctx, a: &Args) -> Ret {
         if shared && pr.allows(Prot::WRITE) {
             return Err(Errno::Nodev.into());
         }
+        c.load(c.s.vfs.missing_for_read(ino, off, len))?;
         // The file is copied now rather than paged in on demand.
         let mut buf = vec![0; c.s.vfs.size(ino)?.saturating_sub(off).min(len) as usize];
         let n = c.s.vfs.read_at(ino, off, &mut buf)?;

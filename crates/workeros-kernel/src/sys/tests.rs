@@ -3,6 +3,7 @@
 use super::*;
 use crate::file::*;
 use crate::host::{Input, Stream};
+use crate::hosted::{Command, Ended, Output};
 use crate::mm::PAGE;
 use crate::system::{Config, Event};
 
@@ -321,6 +322,121 @@ fn a_console_program_waits_for_typing() {
     h.input = b"ab\x7fc\r".to_vec();
     assert_eq!(s.run(&mut h, 1000), Event::Exited(3));
     assert_eq!(h.out, b"ab\x08 \x08c\r\nac\r\n");
+}
+
+/// Copies its input to its output, 64 bytes at a time, and exits with 3.
+fn copier() -> Vec<u8> {
+    program(&[
+        0xd280_0000, 0xd101_03e1, 0xd280_0802, 0xd280_07e8, SVC, // read(0, sp - 64, 64)
+        0xb400_00c0, // at the end, go to the last three
+        0xaa00_03e2, 0xd280_0020, 0xd280_0808, SVC, // write(1, same, n)
+        0x17ff_fff6, // again
+        0xd280_0060, 0xd280_0bc8, SVC, // exit_group(3)
+    ])
+}
+
+fn command(argv: &[&str], terminal: bool) -> Command {
+    Command {
+        argv: argv.iter().map(|s| s.to_string()).collect(),
+        env: vec!["PATH=/x:/bin".into()],
+        cwd: "/".into(),
+        terminal: terminal.then_some(crate::tty::Winsize { rows: 5, cols: 9 }),
+    }
+}
+
+#[test]
+fn the_host_runs_programs_side_by_side() {
+    let (mut s, mut h) = (System::new(Config::default()), TestHost::default());
+    s.install("/bin/copy", &copier(), 0o755).unwrap();
+    assert!(s.spawn(&command(&["nope"], false), &mut h).is_err());
+    let a = s.spawn(&command(&["copy"], false), &mut h).unwrap();
+    let b = s.spawn(&command(&["copy"], false), &mut h).unwrap();
+    let t = s.spawn(&command(&["copy"], true), &mut h).unwrap();
+    assert_eq!(s.run(&mut h, 100_000), Event::Idle { until: None });
+    assert_eq!(s.read_output(a, false, 99), Output::Pending);
+    assert_eq!(s.write_input(a, b"for a", &mut h), Ok(5));
+    assert_eq!(s.write_input(t, b"tty\r", &mut h), Ok(4));
+    s.run(&mut h, 100_000);
+    assert_eq!(s.read_output(a, false, 3), Output::Data(b"for".to_vec()));
+    assert_eq!(s.read_output(a, false, 99), Output::Data(b" a".to_vec()));
+    assert_eq!(s.read_output(b, false, 99), Output::Pending);
+    assert_eq!(s.read_output(t, false, 99), Output::Data(b"tty\r\ntty\r\n".to_vec()));
+    // Backpressure: what does not fit is not taken.
+    let big = vec![1; 200_000];
+    let n = s.write_input(b, &big, &mut h).unwrap();
+    assert_eq!(n, PIPE_CAPACITY);
+    s.run(&mut h, 10_000_000);
+    assert!(s.write_input(b, &big, &mut h).unwrap() > 0, "both pipes hold some");
+
+    s.close_input(a);
+    s.run(&mut h, 100_000);
+    assert_eq!(s.take_ended(), Some(Ended { pid: a, status: 3 << 8, why: String::new() }));
+    assert_eq!(s.read_output(a, false, 9), Output::End);
+    assert!(!s.signal_hosted(a, 9));
+    s.write_input(t, b"\x03", &mut h).unwrap();
+    assert!(s.signal_hosted(b, 15));
+    s.run(&mut h, 100_000);
+    let mut ended = [s.take_ended().unwrap(), s.take_ended().unwrap()];
+    ended.sort_by_key(|e| e.pid);
+    assert_eq!([(ended[0].pid, ended[0].status), (ended[1].pid, ended[1].status)], [(b, 15), (t, 2)]);
+    for pid in s.hosted_ids() {
+        s.release_hosted(pid);
+    }
+    assert_eq!(s.memory_used(), 0);
+    assert!(s.terminals.is_empty());
+}
+
+#[test]
+fn contents_are_loaded_when_first_used() {
+    // An image with a program and data, without contents.
+    let mut full = System::new(Config::default());
+    full.install("/bin/copy", &copier(), 0o755).unwrap();
+    full.install("/f", b"loaded", 0o644).unwrap();
+    let (image, chunks) = full.vfs.layer(&Default::default());
+    let data = |h: &Hash| full.vfs.chunk(h).unwrap().to_vec();
+    let mut r = Rig::new(false);
+    r.s.vfs.apply_layer(&image).unwrap();
+
+    let c = command(&["copy"], false);
+    assert_eq!(r.s.spawn(&c, &mut r.h), Err(crate::elf::LoadError::NotLoaded));
+    let wanted = r.s.take_wanted();
+    assert!(wanted.len() == 1 && chunks.contains(&wanted[0]));
+    r.s.vfs.load_chunk(data(&wanted[0]));
+    r.s.spawn(&c, &mut r.h).unwrap();
+
+    let b = r.buf();
+    r.put(b, b"/f\0");
+    let fd = r.ok(56, &[CWD, b, 2]);
+    r.waits(63, &[fd, b, 10]);
+    let wanted = r.s.take_wanted();
+    r.s.loaded(&wanted);
+    assert_eq!(r.err(63, &[fd, b, 10]), Errno::Io, "loading failed");
+    r.waits(68, &[fd, b, 1, 1]);
+    let wanted = r.s.take_wanted();
+    r.s.vfs.load_chunk(data(&wanted[0]));
+    r.s.loaded(&[]);
+    r.put(b, b"O");
+    assert_eq!(r.ok(68, &[fd, b, 1, 1]), 1);
+    assert_eq!(r.ok(63, &[fd, b, 10]), 6);
+    assert_eq!(r.get(b, 6), b"lOaded");
+}
+
+#[test]
+fn fsync_waits_for_the_host() {
+    let mut r = Rig::new(false);
+    let b = r.buf();
+    r.put(b, b"/f\0");
+    let fd = r.ok(56, &[CWD, b, 0x42, 0o600]);
+    r.ok(64, &[fd, b, 1]);
+    assert_eq!(r.ok(82, &[fd]), 0, "nobody saves");
+    r.s.config.saves = true;
+    r.t.save_point = None;
+    r.waits(82, &[fd]);
+    assert!(r.s.take_save_wanted());
+    let point = r.s.vfs.generation();
+    r.ok(64, &[fd, b, 1]);
+    r.s.saved(point);
+    assert_eq!(r.ok(82, &[fd]), 0, "later writes do not extend the wait");
 }
 
 /// SPEC.md §6.1: the documented list and the code must agree.

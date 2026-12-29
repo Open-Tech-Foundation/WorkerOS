@@ -46,7 +46,7 @@ There is one user, 1000, who is not root.
 | 78 | `readlinkat` | |
 | 79 | `newfstatat` | Access time equals modification time; times are in milliseconds |
 | 80 | `fstat` | As above |
-| 82 | `fsync` | Data is already in the file system; saving it is up to the host |
+| 82 | `fsync` | Waits until the host saved the files. Without a host that saves, it returns at once |
 | 83 | `fdatasync` | As `fsync` |
 | 88 | `utimensat` | Stores the modification time only |
 | 93 | `exit` | |

@@ -277,6 +277,18 @@ impl Tty {
         TtyRead::Data(data)
     }
 
+    /// Change the settings. When line editing is turned off, what was typed of the
+    /// current line can be read at once, as on Linux.
+    pub fn set_termios(&mut self, termios: Termios) {
+        let line = std::mem::take(&mut self.line);
+        if termios.has(ICANON) || line.is_empty() {
+            self.line = line;
+        } else {
+            self.ready.push_back(line);
+        }
+        self.termios = termios;
+    }
+
     pub fn readable(&self) -> bool {
         !self.ready.is_empty()
     }
@@ -335,6 +347,17 @@ mod tests {
         t.input(b"\n");
         assert_eq!(t.read(64), data("\n"), "the interrupted line is gone");
         assert_eq!(t.input(b"\x1a").signals, [SIGTSTP]);
+    }
+
+    #[test]
+    fn typing_before_raw_mode_is_kept() {
+        let mut t = Tty::default();
+        t.input(b"early");
+        assert!(!t.readable());
+        let mut raw = t.termios;
+        raw.lflag &= !ICANON;
+        t.set_termios(raw);
+        assert_eq!(t.read(99), data("early"));
     }
 
     #[test]

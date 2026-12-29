@@ -99,6 +99,11 @@ memory, the cost of emulated memory access, and few trips to the host worker.
  memory          │ request/completion rings to the host worker
 ```
 
+**Until M6 there is one worker.** `engine.js` holds the kernel, runs all programs in
+turns and does the host work in between. It needs no shared memory and no special
+headers. The page sees the same SDK either way. The rest of this section describes
+the design with several vCPUs.
+
 - All workers instantiate the **same module** on the **same memory**.
 - The page never touches kernel memory and never blocks.
 - Default vCPUs: `min(4, hardwareConcurrency - 1)`, at least 1.
@@ -214,6 +219,9 @@ Deliberately `ENOSYS`: `io_uring_*`, `rseq`, `clone3`, `bpf`, `mount`,
 
 - Two layers: a **read-only base image** loaded on demand, and a **writable layer**.
 - Content-addressed chunks, persisted to OPFS; snapshots and restore.
+- Saved state is one append-only log (`store.js`): contents first, then the file
+  tree that uses them. The last complete tree counts, so an interrupted save never
+  leaves a mixture. `fsync` returns only after a save.
 - `/tmp` is memory only.
 - `/dev`: `null zero full random urandom tty ptmx pts fd shm`.
 - `/proc`: only what runtimes read, such as `self/{exe,maps,fd,stat,status,cmdline}`,
@@ -277,6 +285,7 @@ await os.restore(snap);
 await os.shutdown();
 ```
 
+- Not there yet: `network` and `preview` (M5), `snapshot` and `restore` (M7).
 - Limits per sandbox and per process: memory, CPU time, processes, open files, disk.
 - `exited.reason` says why a process ended: exit, signal, timeout or memory.
 - `os.trace()` streams syscalls for debugging.
@@ -339,14 +348,14 @@ Everything stays available in Git under the tag `v0-js-runtime`.
 | Code | Replaced by |
 |---|---|
 | `packages/workeros-programs` (~22,000 lines) | Upstream Node, npm and tools |
-| `kernel/src/shell/*` (~2,100 lines) | dash as `/bin/sh`; its parser returns in wsh (M2.5) |
+| `kernel/src/shell/*` (~2,100 lines) | dash as `/bin/sh`; its parser returns in wsh (M3.5) |
 | `resolver.rs`, `ringbuf.rs`, `caps.rs` | ELF loader, shared memory, network policy |
 | `crates/workeros-codec`, `workeros-node-bundler` | Not needed |
 | Rest of `packages/workeros-web` | `workeros-wasm` and `packages/workeros` |
 | `packages/workeros-desktop`, `playground` | `examples/terminal` |
 | Old design documents, `ci/grep-gate.sh` | This spec |
 
-`website` stays, but its playground is disabled until M3 and its docs are rewritten.
+`website` stays, but its playground stays disabled until it is rebuilt on the SDK, and its docs are rewritten.
 
 ## 13. Plan
 
@@ -371,7 +380,15 @@ Each milestone ends with a check that must pass before the next one starts.
 - *Done when:* dash and our coreutils work interactively, a Go program using
   goroutines runs, and stress tests of `fork` and threads pass repeatedly.
 
-**M2.5 · wsh**
+**M3 · Browser** (done, except saving in Safari, which is not tested yet)
+- SDK, on-demand images, OPFS and the terminal demo (`examples/terminal`).
+- One engine worker runs the kernel and all programs, so pages need no special
+  headers. Shared memory and more vCPUs moved to M6, because they add speed only.
+- *Done when:* the M2 tests pass in Chromium, Firefox and WebKit, and files
+  survive a reload. Playwright's WebKit has no OPFS, so saving there needs a check
+  in Safari itself.
+
+**M3.5 · wsh**
 - Our own interactive shell, an ordinary Rust program with no special kernel
   support. It starts from the parser in the `v0-js-runtime` tag. History, arrow
   keys, tab completion and clear errors come first; it is not a full POSIX shell.
@@ -379,11 +396,6 @@ Each milestone ends with a check that must pass before the next one starts.
   behaviour. bash is an optional package.
 - *Done when:* wsh gives the same results as dash on a shared set of scripts,
   and works interactively on a terminal.
-
-**M3 · Browser**
-- Shared-memory build, vCPU workers, SDK, terminal demo, OPFS, on-demand images.
-- *Done when:* the M2 tests pass in Chromium, Firefox and WebKit, and files
-  survive a reload.
 
 **M4 · Runtimes**
 - Dynamic linking, stage C syscalls, code invalidation under real V8 load.
@@ -399,6 +411,7 @@ Each milestone ends with a check that must pass before the next one starts.
 
 **M6 · JIT**
 - Hot-region JIT, module cache, code budget, profiling tools.
+- Shared-memory build with several vCPU workers (§3).
 - *Done when:* every earlier test passes with the JIT on and off with the same
   results, and the §14 speed targets are met.
 

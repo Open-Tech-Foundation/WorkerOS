@@ -10,4 +10,5 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 - `--root DIR` starts with a copy of a folder as the file system.
 - Programs get a real terminal when run from one; `--tty` and `--no-tty` choose.
   The window size is read once, at the start.
+- `workeros image <dir> <out>` makes an image for the browser build.
 - `--slice N` changes how long a thread runs per turn, for testing.

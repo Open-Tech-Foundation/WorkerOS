@@ -132,8 +132,9 @@ pub(super) fn execve(c: &mut Ctx, a: &Args) -> Ret {
         argv.push(Vec::new());
     }
     let image = c.s.load_image(&cwd, &name, argv, &env, c.host).map_err(|e| match e {
-        LoadError::Memory(e) => e,
-        _ => Errno::Noexec,
+        LoadError::Memory(e) => e.into(),
+        LoadError::NotLoaded => Stop::Wait(vec![Chan::Storage]),
+        _ => Stop::Error(Errno::Noexec),
     })?;
 
     // From here on the old program is gone.

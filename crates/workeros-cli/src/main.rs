@@ -5,12 +5,18 @@ use std::path::Path;
 use std::process::{Command, ExitCode, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, TryRecvError};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use workeros_kernel::hash::sha256;
 use workeros_kernel::tty::Winsize;
 use workeros_kernel::vfs::Vfs;
 use workeros_kernel::{Config, Event, Host, Input, Stream, System};
 
 const USAGE: &str = "usage: workeros run [options] <program> [args]...
+       workeros image <dir> <out>
        workeros --version
+
+image turns a folder into files that a web server can offer to the browser build.
+
+run:
 
   --root DIR   start with a copy of DIR as the file system; the program is then
                a path inside it
@@ -260,12 +266,51 @@ fn run(file: &str, args: &[&str], o: &Options) -> Result<ExitCode, String> {
     Ok(ExitCode::from(code))
 }
 
+/// Write `index.bin` and a data file: see `packages/workeros/src/image.js`.
+fn image(dir: &str, out: &str) -> Result<(), String> {
+    let mut s = System::new(Config::default());
+    let start = s.vfs.base();
+    copy_tree(&mut s, Path::new(dir), "")?;
+    let (layer, chunks) = s.vfs.layer(&start);
+    let mut names = sha256(&layer).to_vec();
+    names.truncate(8);
+    let name = format!("data-{}.bin", names.iter().map(|b| format!("{b:02x}")).collect::<String>());
+    // Chunks are stored in the order files use them, so that a file is one range.
+    let (mut data, mut table) = (Vec::new(), Vec::new());
+    for h in s.vfs.chunk_order(&chunks) {
+        let bytes = s.vfs.chunk(&h).unwrap_or(&[]);
+        table.extend(h);
+        table.extend((bytes.len() as u32).to_le_bytes());
+        data.extend(bytes);
+    }
+    let mut index = b"WOI1".to_vec();
+    for part in [name.as_bytes(), &layer, &table] {
+        index.extend((part.len() as u32).to_le_bytes());
+        index.extend(part);
+    }
+    let bad = |e: std::io::Error| format!("{out}: {e}");
+    std::fs::create_dir_all(out).map_err(bad)?;
+    std::fs::write(Path::new(out).join(&name), &data).map_err(bad)?;
+    std::fs::write(Path::new(out).join("index.bin"), &index).map_err(bad)?;
+    println!("{out}: index {} KiB, data {} KiB", index.len() / 1024, data.len() / 1024);
+    Ok(())
+}
+
 fn main() -> ExitCode {
     let args: Vec<String> = std::env::args().skip(1).collect();
     let mut args: &[&str] = &args.iter().map(String::as_str).collect::<Vec<_>>();
     if args == ["--version"] {
         println!("workeros {}", env!("CARGO_PKG_VERSION"));
         return ExitCode::SUCCESS;
+    }
+    if let ["image", dir, out] = args {
+        return image(dir, out).map_or_else(
+            |e| {
+                eprintln!("workeros: {e}");
+                ExitCode::FAILURE
+            },
+            |()| ExitCode::SUCCESS,
+        );
     }
     if let ["run", rest @ ..] = args {
         args = rest;

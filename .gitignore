@@ -29,3 +29,4 @@ node_modules/
 # Package and website build output
 packages/*/dist/
 website/dist/
+packages/workeros/workeros.wasm
