@@ -5,6 +5,9 @@ version = 4
 [[package]]
 name = "workeros-cli"
 version = "0.0.0"
+dependencies = [
+ "workeros-kernel",
+]
 
 [[package]]
 name = "workeros-cpu"
@@ -13,6 +16,9 @@ version = "0.0.0"
 [[package]]
 name = "workeros-kernel"
 version = "0.0.0"
+dependencies = [
+ "workeros-cpu",
+]
 
 [[package]]
 name = "workeros-wasm"

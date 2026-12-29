@@ -1,6 +1,7 @@
 # WorkerOS tasks: https://tsr.opentechf.org
 #
 #   tsr test      kernel, CPU and SDK tests
+#   tsr qemu      compare the CPU and guest programs with QEMU (needs Docker)
 #   tsr check     lint, plus the wasm build
 #   tsr website   build the website
 
@@ -15,6 +16,9 @@ run = "cargo test --workspace"
 
 [tasks."test:sdk"]
 run = "node --test 'packages/workeros/test/*.test.js'"
+
+[tasks.qemu]
+run = "docker build -t workeros-test-tools tests/toolchain && tests/toolchain/cpudiff.sh 400000 1 && tests/guest/run.sh"
 
 [tasks.check]
 run = "cargo clippy --workspace --all-targets -- -D warnings && cargo build -p workeros-wasm --release --target wasm32-unknown-unknown"

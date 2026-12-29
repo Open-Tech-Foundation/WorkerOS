@@ -13,5 +13,6 @@ authors.workspace = true
 crate-type = ["rlib", "cdylib"]
 
 [dependencies]
+workeros-cpu = { path = "../workeros-cpu" }
 
 [dev-dependencies]

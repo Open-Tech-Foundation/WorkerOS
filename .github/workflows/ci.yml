@@ -14,11 +14,30 @@ jobs:
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: clippy
-          targets: wasm32-unknown-unknown
+          targets: wasm32-unknown-unknown,wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
       - run: cargo clippy --workspace --all-targets -- -D warnings
       - run: cargo test --workspace
       - run: cargo build -p workeros-wasm --release --target wasm32-unknown-unknown
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      # The same tests on the wasm build, which is what ships.
+      - run: cargo test --release -p workeros-cpu -p workeros-kernel --target wasm32-wasip1
+        env:
+          CARGO_TARGET_WASM32_WASIP1_RUNNER: node --no-warnings ${{ github.workspace }}/tests/toolchain/wasi-run.mjs
+
+  qemu:
+    name: Compare with QEMU
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: docker build -t workeros-test-tools tests/toolchain
+      # A different seed on every run, printed so that a failure can be repeated.
+      - run: tests/toolchain/cpudiff.sh 400000 $((GITHUB_RUN_NUMBER * 1000000))
+      - run: tests/guest/run.sh
 
   coreutils:
     name: Coreutils

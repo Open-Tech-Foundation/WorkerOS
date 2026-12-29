@@ -356,7 +356,7 @@ Each milestone ends with a check that must pass before the next one starts.
 - Tag the current state, remove the code above, create the new layout, new CI.
 - *Done when:* the workspace builds and the kept kernel tests pass.
 
-**M1 · CPU**
+**M1 · CPU** (done)
 - Decoder and interpreter; ELF loader; stage A syscalls; native runner.
 - Compare results with QEMU, used only as an external test tool.
 - *Done when:* static Rust and C programs run natively, and randomised
@@ -400,7 +400,11 @@ Each milestone ends with a check that must pass before the next one starts.
 
 ## 14. Targets
 
-These are goals, not measurements. M1 and M4 replace them with real baselines.
+These are goals, not measurements. M4 measures them with real runtimes.
+
+M1 baseline, interpreter only, on one development machine: about 70–100 million
+guest instructions per second natively and 40–70 million as wasm in Node. The CPU,
+kernel and native runner together are a 315 KB wasm file, uncompressed.
 
 | Measure | Target |
 |---|---|

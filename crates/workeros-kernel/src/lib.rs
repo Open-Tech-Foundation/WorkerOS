@@ -9,11 +9,15 @@
 //! The [`Kernel`] facade predates the ARM64 design. Milestone M2 replaces it
 //! with threads, address spaces and the syscall table; the modules below it stay.
 
+pub mod elf;
 pub mod errno;
 pub mod hash;
 pub mod limits;
+pub mod mm;
 pub mod net;
 pub mod process;
+pub mod program;
+pub mod sys;
 pub mod syscall;
 pub mod tty;
 pub mod vfs;

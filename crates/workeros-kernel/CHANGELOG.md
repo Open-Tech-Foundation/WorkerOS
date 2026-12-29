@@ -6,7 +6,14 @@ a release yet, so everything lives under **Unreleased**.
 
 ## [Unreleased]
 
+### Added
+- **Runs static ARM64 Linux programs** (`SPEC.md` M1): `elf` loads static and
+  static-PIE files, `mm` provides page tables with on-demand memory and access
+  rights, `program` runs one single-threaded process, and `sys` implements the
+  system calls listed in `docs/syscalls.md`.
+
 ### Changed
+- `MemVfs::metadata_of` is public, so `fstat` works on deleted but open files.
 - **Reset for the ARM64 design (`SPEC.md`).** `Kernel::spawn` now returns the pid
   and no longer resolves a program; the ELF loader does that from M1.
 - `Errno` uses Linux arm64 numbers instead of WASI's.

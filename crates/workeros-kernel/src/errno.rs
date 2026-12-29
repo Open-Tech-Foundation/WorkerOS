@@ -48,6 +48,22 @@ pub enum Errno {
     Notsup = 95,
     /// Invalid seek.
     Spipe = 29,
+    /// No such process.
+    Srch = 3,
+    /// Not an executable this kernel can run.
+    Noexec = 8,
+    /// Out of memory.
+    Nomem = 12,
+    /// Permission denied.
+    Acces = 13,
+    /// Bad address: a syscall pointer the program cannot access.
+    Fault = 14,
+    /// The object does not support this operation.
+    Nodev = 19,
+    /// Not a terminal, or an unsupported `ioctl`.
+    Notty = 25,
+    /// Syscall not implemented.
+    Nosys = 38,
 }
 
 impl Errno {
@@ -86,6 +102,14 @@ mod tests {
             (Errno::Notsup, 95),
             (Errno::Pipe, 32),
             (Errno::Spipe, 29),
+            (Errno::Srch, 3),
+            (Errno::Noexec, 8),
+            (Errno::Nomem, 12),
+            (Errno::Acces, 13),
+            (Errno::Fault, 14),
+            (Errno::Nodev, 19),
+            (Errno::Notty, 25),
+            (Errno::Nosys, 38),
         ] {
             assert_eq!(e.raw(), raw, "{e:?} has the wrong value");
         }

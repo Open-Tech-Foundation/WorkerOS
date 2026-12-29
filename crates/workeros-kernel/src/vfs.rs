@@ -597,7 +597,7 @@ impl MemVfs {
     }
 
     /// Build a [`Metadata`] for an inode (shared by `stat`/`lstat`).
-    fn metadata_of(&self, ino: Ino) -> SysResult<Metadata> {
+    pub fn metadata_of(&self, ino: Ino) -> SysResult<Metadata> {
         let inode = self.get(ino)?;
         let (file_type, size) = match &inode.kind {
             Kind::File { size, .. } => (FileType::File, *size),

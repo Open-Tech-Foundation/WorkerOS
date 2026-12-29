@@ -1,45 +1,44 @@
 //! # workeros-cpu
 //!
-//! AArch64 user-mode (EL0) emulator. See `SPEC.md` §4.
+//! AArch64 user-mode (EL0) emulator for ARMv8.0-A. See `SPEC.md` §4.
 //!
-//! M0 defines only the register file. The decoder and interpreter are M1.
+//! [`decode`](decode::decode) turns an instruction word into an [`Op`](decode::Op),
+//! [`Cpu::run`] executes cached blocks of them, and guest memory is reached only
+//! through the [`Mem`] trait. The crate knows nothing about syscalls: `SVC` just
+//! ends the run and the kernel takes over.
 
-/// Registers of one guest thread.
-///
-/// The layout is fixed (`repr(C)`): the interpreter and the later JIT both
-/// address these fields by offset in shared memory.
-#[repr(C, align(16))]
-#[derive(Debug, Clone, Default, PartialEq, Eq)]
-pub struct CpuState {
-    /// NEON and floating-point registers `v0`–`v31`.
-    pub v: [u128; 32],
-    /// General registers `x0`–`x30`.
-    pub x: [u64; 31],
-    pub sp: u64,
-    pub pc: u64,
-    /// Thread pointer (`TPIDR_EL0`), used for thread-local storage.
-    pub tpidr: u64,
-    /// Condition flags, in bits 31–28 as in the `NZCV` register.
-    pub nzcv: u32,
-    pub fpcr: u32,
-    pub fpsr: u32,
+pub mod decode;
+mod exec;
+pub mod fp;
+mod mem_ops;
+mod simd;
+mod state;
+
+pub use exec::{BlockCache, Cpu, Exit};
+pub use state::CpuState;
+
+/// What a guest was trying to do when memory refused it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Access {
+    Read,
+    Write,
+    Execute,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use std::mem::offset_of;
+/// A failed guest memory access.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Fault {
+    pub addr: u64,
+    pub access: Access,
+}
 
-    /// Generated code will embed these offsets, so a change must be deliberate.
-    #[test]
-    fn register_layout_is_fixed() {
-        assert_eq!(offset_of!(CpuState, v), 0);
-        assert_eq!(offset_of!(CpuState, x), 512);
-        assert_eq!(offset_of!(CpuState, sp), 760);
-        assert_eq!(offset_of!(CpuState, pc), 768);
-        assert_eq!(offset_of!(CpuState, tpidr), 776);
-        assert_eq!(offset_of!(CpuState, nzcv), 784);
-        assert_eq!(offset_of!(CpuState, fpcr), 788);
-        assert_eq!(offset_of!(CpuState, fpsr), 792);
-    }
+/// Guest memory, as seen by one thread. Values are little-endian byte arrays.
+pub trait Mem {
+    fn load<const N: usize>(&mut self, addr: u64) -> Result<[u8; N], Fault>;
+    /// Either stores every byte or faults without storing any.
+    fn store<const N: usize>(&mut self, addr: u64, v: [u8; N]) -> Result<(), Fault>;
+    /// Atomically replace `old` with `new`. Returns whether it matched.
+    fn cas<const N: usize>(&mut self, addr: u64, old: [u8; N], new: [u8; N]) -> Result<bool, Fault>;
+    /// Read an instruction. `addr` is 4-byte aligned.
+    fn fetch(&mut self, addr: u64) -> Result<u32, Fault>;
 }
