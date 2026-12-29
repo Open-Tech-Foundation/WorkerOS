@@ -7,19 +7,27 @@ a release yet, so everything lives under **Unreleased**.
 ## [Unreleased]
 
 ### Added
-- **Runs static ARM64 Linux programs** (`SPEC.md` M1): `elf` loads static and
-  static-PIE files, `mm` provides page tables with on-demand memory and access
-  rights, `program` runs one single-threaded process, and `sys` implements the
-  system calls listed in `docs/syscalls.md`.
+- **Runs ARM64 Linux programs** (`SPEC.md` M1): `elf` loads them, `mm` provides page
+  tables with on-demand memory and access rights, and `sys` implements the system
+  calls listed in `docs/syscalls.md`.
+- **Processes** (`SPEC.md` M2): `System` runs many processes and threads in turns.
+  Copy-on-write `fork`, `vfork`, `execve` with `#!` scripts and dynamically linked
+  programs, threads and futexes, signals with handlers, pipes, `poll`, `select`,
+  `epoll`, `eventfd`, pseudoterminals and job control.
+- Files have permission bits. Snapshots keep them (manifest version 2).
 
 ### Changed
 - `MemVfs::metadata_of` is public, so `fstat` works on deleted but open files.
 - **Reset for the ARM64 design (`SPEC.md`).** `Kernel::spawn` now returns the pid
   and no longer resolves a program; the ELF loader does that from M1.
 - `Errno` uses Linux arm64 numbers instead of WASI's.
+- `Tty` keeps the full Linux terminal settings.
+- Writing to a file rebuilds only the chunks that change.
 
 ### Removed
 - The `shell`, `resolver`, `ringbuf` and `caps` modules, and the boot handshake.
+- The old `Kernel` type with its `process`, `net` and `syscall` modules, replaced by
+  `System`. Ports return with sockets in M5.
 
 
 ### Fixed

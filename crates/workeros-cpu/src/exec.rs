@@ -109,7 +109,7 @@ impl BlockCache {
 }
 
 /// One guest thread's CPU.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Cpu {
     pub s: CpuState,
     /// The exclusive monitor: address, size in bytes, and the value loaded.
@@ -196,6 +196,11 @@ fn bitfield(sf: bool, opc: u8, dst: u64, src: u64, r: u32, s: u32) -> u64 {
 }
 
 impl Cpu {
+    /// Forget the exclusive monitor, as an exception return does.
+    pub fn clear_exclusive(&mut self) {
+        self.exclusive = None;
+    }
+
     /// Run until something needs the kernel, or `budget` instructions pass.
     ///
     /// The budget is checked between blocks, so a run may pass it by a few dozen.

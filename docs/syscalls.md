@@ -3,37 +3,107 @@
 WorkerOS accepts the Linux arm64 system calls below. Any other call returns
 `ENOSYS`. A test checks that this list matches the code.
 
+There is one user, 1000, who is not root.
+
 | No. | Call | Limits |
 |---|---|---|
-| 29 | `ioctl` | Always `ENOTTY`: there are no terminals until M2 |
-| 56 | `openat` | No `O_PATH` or `O_TMPFILE`. The mode is ignored |
+| 17 | `getcwd` | |
+| 19 | `eventfd2` | |
+| 20 | `epoll_create1` | |
+| 21 | `epoll_ctl` | No nested epoll sets and no `EPOLLEXCLUSIVE` |
+| 22 | `epoll_pwait` | |
+| 23 | `dup` | |
+| 24 | `dup3` | |
+| 25 | `fcntl` | `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL`, `F_GETPIPE_SZ`. No file locks |
+| 29 | `ioctl` | Terminals, `FIONREAD`, `FIONBIO`, `FIOCLEX`, `FIONCLEX` |
+| 34 | `mkdirat` | |
+| 35 | `unlinkat` | |
+| 36 | `symlinkat` | |
+| 37 | `linkat` | Files only, not symbolic links |
+| 38 | `renameat` | |
+| 45 | `truncate` | |
+| 46 | `ftruncate` | |
+| 48 | `faccessat` | |
+| 49 | `chdir` | |
+| 50 | `fchdir` | |
+| 52 | `fchmod` | |
+| 53 | `fchmodat` | |
+| 54 | `fchownat` | Only to user 1000 |
+| 55 | `fchown` | Only to user 1000 |
+| 56 | `openat` | No `O_PATH` or `O_TMPFILE`. Names must be UTF-8 |
 | 57 | `close` | |
-| 62 | `lseek` | No `SEEK_DATA` or `SEEK_HOLE` |
+| 59 | `pipe2` | No `O_DIRECT` |
+| 61 | `getdents64` | |
+| 62 | `lseek` | No `SEEK_DATA` or `SEEK_HOLE`. Directories can only be rewound |
 | 63 | `read` | At most 1 MiB per call |
 | 64 | `write` | At most 1 MiB per call |
+| 65 | `readv` | At most 1 MiB per call |
 | 66 | `writev` | At most 1 MiB per call |
-| 73 | `ppoll` | Returns `ENOSYS` when it would have to wait for a time limit |
-| 79 | `newfstatat` | Permission bits are fixed; access time equals modification time |
+| 67 | `pread64` | At most 1 MiB per call |
+| 68 | `pwrite64` | At most 1 MiB per call |
+| 72 | `pselect6` | The remaining time is not written back |
+| 73 | `ppoll` | The remaining time is not written back |
+| 78 | `readlinkat` | |
+| 79 | `newfstatat` | Access time equals modification time; times are in milliseconds |
 | 80 | `fstat` | As above |
+| 82 | `fsync` | Data is already in the file system; saving it is up to the host |
+| 83 | `fdatasync` | As `fsync` |
+| 88 | `utimensat` | Stores the modification time only |
 | 93 | `exit` | |
 | 94 | `exit_group` | |
-| 96 | `set_tid_address` | The address is not used until threads exist |
-| 113 | `clock_gettime` | CPU-time clocks report time since the program started |
-| 129 | `kill` | Only to itself. `ENOSYS` if the program handles the signal |
-| 130 | `tkill` | As `kill` |
-| 131 | `tgkill` | As `kill` |
-| 132 | `sigaltstack` | Stored, but no signal is delivered until M2 |
-| 134 | `rt_sigaction` | Stored, but no handler runs until M2 |
-| 135 | `rt_sigprocmask` | Stored, but no signal is delivered until M2 |
+| 95 | `waitid` | No process descriptors (`P_PIDFD`) |
+| 96 | `set_tid_address` | |
+| 98 | `futex` | Wait, wake and requeue. No priority inheritance |
+| 101 | `nanosleep` | |
+| 113 | `clock_gettime` | Thread CPU time is the whole process's |
+| 114 | `clock_getres` | |
+| 115 | `clock_nanosleep` | |
+| 123 | `sched_getaffinity` | One CPU until M3 |
+| 124 | `sched_yield` | Has no effect: threads take turns by time slice |
+| 129 | `kill` | Each signal is queued once, including real-time signals |
+| 130 | `tkill` | |
+| 131 | `tgkill` | |
+| 132 | `sigaltstack` | |
+| 133 | `rt_sigsuspend` | |
+| 134 | `rt_sigaction` | |
+| 135 | `rt_sigprocmask` | |
+| 136 | `rt_sigpending` | |
+| 139 | `rt_sigreturn` | |
+| 153 | `times` | All time is reported as user time |
+| 154 | `setpgid` | |
+| 155 | `getpgid` | |
+| 156 | `getsid` | |
+| 157 | `setsid` | |
 | 160 | `uname` | |
-| 172 | `getpid` | Always 1 until M2 |
+| 165 | `getrusage` | CPU time only, all as user time |
+| 166 | `umask` | |
+| 169 | `gettimeofday` | |
+| 172 | `getpid` | |
+| 173 | `getppid` | |
 | 174 | `getuid` | Always 1000 |
 | 175 | `geteuid` | Always 1000 |
 | 176 | `getgid` | Always 1000 |
 | 177 | `getegid` | Always 1000 |
-| 178 | `gettid` | Always 1 until M2 |
+| 178 | `gettid` | |
 | 214 | `brk` | |
 | 215 | `munmap` | |
+| 220 | `clone` | The flags used by `fork`, `vfork`, `posix_spawn` and threads |
+| 221 | `execve` | |
 | 222 | `mmap` | Files are copied when mapped. No writable shared file mappings |
 | 226 | `mprotect` | |
+| 233 | `madvise` | `MADV_DONTNEED`, `MADV_FREE` and access hints, which are ignored |
+| 260 | `wait4` | |
+| 261 | `prlimit64` | Only the number of open files can be changed |
+| 276 | `renameat2` | `RENAME_NOREPLACE` only |
 | 278 | `getrandom` | At most 1 MiB per call |
+| 291 | `statx` | As `newfstatat` |
+| 439 | `faccessat2` | |
+
+## Differences worth knowing
+
+- A `fork` child shares memory copy-on-write. When memory runs out, the program
+  that asks for more is stopped, as with Linux's out-of-memory handling.
+- When a program ends, its children lose their parent and are cleaned up by the
+  kernel. The system ends with its first program.
+- The first program cannot be suspended from the terminal, because nothing could
+  resume it.

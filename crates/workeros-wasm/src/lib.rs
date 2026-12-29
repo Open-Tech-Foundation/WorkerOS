@@ -9,8 +9,8 @@ pub extern "C" fn workeros_cpu_state_size() -> usize {
     std::mem::size_of::<workeros_cpu::CpuState>()
 }
 
-/// Boot a kernel and return the number of processes: 0 on a healthy start.
+/// Boot a kernel and return the memory its programs use: 0 on a healthy start.
 #[no_mangle]
 pub extern "C" fn workeros_smoke_boot() -> usize {
-    workeros_kernel::Kernel::boot().list_processes().len()
+    workeros_kernel::System::new(Default::default()).memory_used() as usize
 }

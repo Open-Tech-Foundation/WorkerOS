@@ -1,10 +1,12 @@
 //! ELF64 AArch64 program files.
 
 use crate::errno::{Errno, SysResult};
-use crate::mm::{page_up, AddressSpace, Prot, PAGE};
+use crate::mm::{page_up, MapKind, Memory, Prot, PAGE};
 
 /// Where position-independent programs are loaded.
-const PIE_BASE: u64 = 0xaaaa_0000_0000;
+pub const PIE_BASE: u64 = 0xaaaa_0000_0000;
+/// Where the dynamic loader is placed.
+pub const INTERP_BASE: u64 = 0xbbbb_0000_0000;
 
 /// A program placed in memory.
 #[derive(Debug, PartialEq, Eq)]
@@ -15,6 +17,8 @@ pub struct Loaded {
     pub phnum: u64,
     /// First page after the program: the start of the heap.
     pub end: u64,
+    /// The dynamic loader the program asks for.
+    pub interp: Option<String>,
 }
 
 /// Why a file cannot be loaded.
@@ -23,8 +27,6 @@ pub enum LoadError {
     NotElf,
     /// Not a 64-bit little-endian ARM64 program.
     WrongMachine,
-    /// Needs the dynamic loader at this path (milestone M2).
-    Dynamic(String),
     Malformed(&'static str),
     Memory(Errno),
 }
@@ -33,9 +35,6 @@ impl std::fmt::Display for LoadError {
         match self {
             LoadError::NotElf => write!(f, "not an ELF program"),
             LoadError::WrongMachine => write!(f, "not an ARM64 Linux program"),
-            LoadError::Dynamic(p) => {
-                write!(f, "dynamically linked (needs {p}); only static programs run so far")
-            }
             LoadError::Malformed(m) => write!(f, "damaged ELF file: {m}"),
             LoadError::Memory(e) => write!(f, "cannot map the program: {e:?}"),
         }
@@ -66,8 +65,8 @@ const PT_LOAD: u32 = 1;
 const PT_INTERP: u32 = 3;
 const PHENT: u64 = 56;
 
-/// Load a static or static-PIE program into an address space.
-pub fn load(file: &[u8], mem: &mut AddressSpace) -> Result<Loaded, LoadError> {
+/// Load a program file. Position-independent files go at `pie_base`.
+pub fn load(file: &[u8], mem: &mut Memory, pie_base: u64) -> Result<Loaded, LoadError> {
     let bad = LoadError::Malformed;
     if file.get(..4) != Some(b"\x7fELF") {
         return Err(LoadError::NotElf);
@@ -78,7 +77,7 @@ pub fn load(file: &[u8], mem: &mut AddressSpace) -> Result<Loaded, LoadError> {
     let field = |at| num::<8>(file, at).ok_or(bad("header"));
     let base = match num::<2>(file, 16) {
         Some(2) => 0,
-        Some(3) => PIE_BASE,
+        Some(3) => pie_base,
         _ => return Err(bad("not an executable")),
     };
     let (entry, phoff) = (field(24)?, field(32)?);
@@ -101,10 +100,13 @@ pub fn load(file: &[u8], mem: &mut AddressSpace) -> Result<Loaded, LoadError> {
             memsz: q(40),
         });
     }
-    if let Some(h) = headers.iter().find(|h| h.kind == PT_INTERP) {
-        let p = slice(file, h.offset, h.filesz).ok_or(bad("interpreter"))?;
-        return Err(LoadError::Dynamic(String::from_utf8_lossy(p).trim_end_matches('\0').into()));
-    }
+    let interp = match headers.iter().find(|h| h.kind == PT_INTERP) {
+        Some(h) => {
+            let p = slice(file, h.offset, h.filesz).ok_or(bad("interpreter"))?;
+            Some(String::from_utf8_lossy(p).trim_end_matches('\0').to_string())
+        }
+        None => None,
+    };
 
     let (mut end, mut phdr) = (0, 0);
     for h in headers.iter().filter(|h| h.kind == PT_LOAD && h.memsz != 0) {
@@ -117,11 +119,11 @@ pub fn load(file: &[u8], mem: &mut AddressSpace) -> Result<Loaded, LoadError> {
         let last = at.checked_add(h.memsz).and_then(page_up).ok_or(bad("segment address"))?;
         // ELF flags are X=1 W=2 R=4; PROT bits are the reverse.
         let prot = Prot(((h.flags >> 2 & 1) | (h.flags & 2) | (h.flags & 1) << 2) as u8);
-        if !mem.is_free(first, last - first) {
+        if !mem.space.is_free(first, last - first) {
             return Err(bad("segments overlap"));
         }
-        let put = |mem: &mut AddressSpace| -> SysResult<()> {
-            mem.map(first, last - first, prot)?;
+        let put = |mem: &mut Memory| -> SysResult<()> {
+            mem.map(first, last - first, prot, MapKind::File)?;
             mem.initialize(at, data)
         };
         put(mem).map_err(LoadError::Memory)?;
@@ -133,12 +135,13 @@ pub fn load(file: &[u8], mem: &mut AddressSpace) -> Result<Loaded, LoadError> {
     if end == 0 {
         return Err(bad("nothing to load"));
     }
-    Ok(Loaded { entry: base.wrapping_add(entry), phdr, phnum, end })
+    Ok(Loaded { entry: base.wrapping_add(entry), phdr, phnum, end, interp })
 }
 
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::mm::{AddressSpace, FramePool};
 
     /// Build a one-segment program from instruction words.
     pub(crate) fn program(code: &[u32]) -> Vec<u8> {
@@ -159,30 +162,35 @@ pub(crate) mod tests {
         f
     }
 
+    fn try_load(file: &[u8]) -> Result<Loaded, LoadError> {
+        let (mut space, mut pool) = (AddressSpace::default(), FramePool::new(1 << 20));
+        load(file, &mut Memory { space: &mut space, pool: &mut pool }, PIE_BASE)
+    }
+
     #[test]
     fn loads_a_static_program() {
-        let mut m = AddressSpace::new(1 << 20);
-        let l = load(&program(&[0xd503_201f]), &mut m).unwrap();
-        assert_eq!(l, Loaded { entry: 0x40_0078, phdr: 0x40_0040, phnum: 1, end: 0x40_3000 });
+        let (mut space, mut pool) = (AddressSpace::default(), FramePool::new(1 << 20));
+        let mut m = Memory { space: &mut space, pool: &mut pool };
+        let l = load(&program(&[0xd503_201f]), &mut m, PIE_BASE).unwrap();
+        assert_eq!(l, Loaded { entry: 0x40_0078, phdr: 0x40_0040, phnum: 1, end: 0x40_3000, interp: None });
         assert_eq!(m.read_u64(l.entry).unwrap(), 0xd503_201f, "memory after the file data is zero");
     }
 
     #[test]
     fn rejects_bad_files() {
-        let mut m = AddressSpace::new(1 << 20);
-        assert_eq!(load(b"#!/bin/sh", &mut m), Err(LoadError::NotElf));
+        assert_eq!(try_load(b"#!/bin/sh"), Err(LoadError::NotElf));
         let good = program(&[0]);
         let mut x86 = good.clone();
         x86[18] = 62;
-        assert_eq!(load(&x86, &mut m), Err(LoadError::WrongMachine));
+        assert_eq!(try_load(&x86), Err(LoadError::WrongMachine));
         // Truncating or corrupting any header byte must never panic.
         for n in 0..good.len() {
-            let _ = load(&good[..n], &mut AddressSpace::new(1 << 20));
+            let _ = try_load(&good[..n]);
         }
         for at in 0..120 {
             let mut f = good.clone();
             f[at] ^= 0xff;
-            let _ = load(&f, &mut AddressSpace::new(1 << 20));
+            let _ = try_load(&f);
         }
     }
 }

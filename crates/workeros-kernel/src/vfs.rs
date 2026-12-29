@@ -161,6 +161,8 @@ struct Inode {
     ctime: u64,
     /// Creation ("birth") time (ms).
     btime: u64,
+    /// Permission bits.
+    mode: u32,
 }
 
 impl Inode {
@@ -174,6 +176,7 @@ impl Inode {
             mtime: now,
             ctime: now,
             btime: now,
+            mode: 0o755,
         }
     }
     fn new_file(now: u64) -> Self {
@@ -187,6 +190,7 @@ impl Inode {
             mtime: now,
             ctime: now,
             btime: now,
+            mode: 0o644,
         }
     }
     fn new_symlink(target: String, now: u64) -> Self {
@@ -197,6 +201,7 @@ impl Inode {
             mtime: now,
             ctime: now,
             btime: now,
+            mode: 0o777,
         }
     }
     fn is_dir(&self) -> bool {
@@ -247,6 +252,8 @@ pub struct Metadata {
     pub btime: u64,
     /// Hard-link count.
     pub nlink: u32,
+    /// Permission bits.
+    pub mode: u32,
 }
 
 /// The authoritative filesystem interface. All paths are absolute, normalized
@@ -409,16 +416,6 @@ impl MemVfs {
             events: Vec::new(),
             watching: false,
         }
-    }
-
-    /// Materialize a file's bytes by concatenating its chunks.
-    fn materialize(&self, chunks: &[Hash], size: u64) -> Vec<u8> {
-        let mut out = Vec::with_capacity(size as usize);
-        for h in chunks {
-            out.extend_from_slice(self.store.get(h).unwrap_or(&[]));
-        }
-        out.truncate(size as usize);
-        out
     }
 
     /// Split `data` into content-addressed chunks, storing each (incrementing
@@ -611,6 +608,7 @@ impl MemVfs {
             mtime: inode.mtime,
             ctime: inode.ctime,
             btime: inode.btime,
+            mode: inode.mode,
             nlink: inode.nlink,
         })
     }
@@ -686,7 +684,7 @@ impl MemVfs {
 // symlink: u32+target; dir: nothing.
 
 const MANIFEST_MAGIC: &[u8; 4] = b"WOM1";
-const MANIFEST_VERSION: u8 = 1;
+const MANIFEST_VERSION: u8 = 2;
 
 /// Snapshot-set wire format: `b"WOSN"` + version, then a
 /// `u64 snap_seq`, a `u32` count, and that many records — `u8 kind` (0=named:
@@ -724,7 +722,7 @@ impl MemVfs {
                     if !ephemeral {
                         out.push(1);
                         put_bytes(out, child_path.as_bytes());
-                        put_times(out, inode);
+                        put_attrs(out, inode);
                         put_u64(out, *size);
                         out.extend_from_slice(&(chunks.len() as u32).to_le_bytes());
                         for h in chunks {
@@ -736,7 +734,7 @@ impl MemVfs {
                     if !ephemeral {
                         out.push(2);
                         put_bytes(out, child_path.as_bytes());
-                        put_times(out, inode);
+                        put_attrs(out, inode);
                         put_bytes(out, target.as_bytes());
                     }
                 }
@@ -744,7 +742,7 @@ impl MemVfs {
                     if !ephemeral && sub.is_empty() {
                         out.push(0);
                         put_bytes(out, child_path.as_bytes());
-                        put_times(out, inode);
+                        put_attrs(out, inode);
                     }
                     if !ephemeral || mounts.has_persistent_under(&child_path) {
                         self.manifest_walk(&child_path, child, mounts, out);
@@ -869,11 +867,11 @@ impl MemVfs {
             let path = std::str::from_utf8(take_bytes(bytes, &mut p)?)
                 .map_err(|_| Errno::Inval)?
                 .to_string();
-            let (mtime, ctime, btime) = take_times(bytes, &mut p)?;
+            let (mtime, ctime, btime, mode) = take_attrs(bytes, &mut p)?;
             match kind {
                 0 => {
                     let ino = self.ensure_dir(&path)?;
-                    self.set_times(ino, mtime, ctime, btime);
+                    self.set_attrs(ino, mtime, ctime, btime, mode);
                 }
                 1 => {
                     let size = take_u64(bytes, &mut p)?;
@@ -892,6 +890,7 @@ impl MemVfs {
                     inode.kind = Kind::File { chunks, size };
                     inode.ctime = ctime;
                     inode.btime = btime;
+                    inode.mode = mode;
                     let ino = self.alloc(inode)?;
                     if let Kind::Dir { entries } = &mut self.get_mut(parent_ino)?.kind {
                         entries.insert(name.to_string(), ino);
@@ -906,7 +905,7 @@ impl MemVfs {
                         self.ensure_dir(parent)?;
                     }
                     let ino = self.symlink(&target, &path)?;
-                    self.set_times(ino, mtime, ctime, btime);
+                    self.set_attrs(ino, mtime, ctime, btime, mode);
                 }
                 _ => return Err(Errno::Inval),
             }
@@ -930,12 +929,77 @@ impl MemVfs {
         Ok(ino)
     }
 
-    fn set_times(&mut self, ino: Ino, mtime: u64, ctime: u64, btime: u64) {
+    fn set_attrs(&mut self, ino: Ino, mtime: u64, ctime: u64, btime: u64, mode: u32) {
         if let Ok(inode) = self.get_mut(ino) {
             inode.mtime = mtime;
             inode.ctime = ctime;
             inode.btime = btime;
+            inode.mode = mode;
         }
+    }
+
+    /// Set a file's length, cutting it or extending it with zeros.
+    pub fn truncate(&mut self, ino: Ino, size: u64) -> SysResult<()> {
+        self.splice(ino, size, &[], size)
+    }
+
+    /// Set the permission bits (the low 12 bits of the mode).
+    pub fn set_mode(&mut self, ino: Ino, mode: u32) -> SysResult<()> {
+        self.get_mut(ino)?.mode = mode & 0o7777;
+        self.touch_ctime(ino);
+        self.bump();
+        Ok(())
+    }
+
+    /// Set the modification time in milliseconds since the epoch.
+    pub fn set_mtime(&mut self, ino: Ino, mtime: u64) -> SysResult<()> {
+        self.touch_ctime(ino);
+        self.get_mut(ino)?.mtime = mtime;
+        self.bump();
+        Ok(())
+    }
+
+    /// Write `src` at `offset` and make the file `new` bytes long, rebuilding
+    /// only the chunks that change.
+    fn splice(&mut self, ino: Ino, offset: u64, src: &[u8], new: u64) -> SysResult<()> {
+        const C: u64 = CHUNK_SIZE as u64;
+        let (chunks, old) = match &self.get(ino)?.kind {
+            Kind::File { chunks, size } => (chunks.clone(), *size),
+            _ => return Err(Errno::Inval),
+        };
+        // The quota counts logical size, so identical content is not free.
+        if new > old && self.used_bytes + (new - old) > self.max_bytes {
+            return Err(Errno::Nospc);
+        }
+        let first = (offset.min(old).min(new) / C) as usize;
+        let last = if new == old { offset + src.len() as u64 } else { new };
+        let after = (last.div_ceil(C) as usize).max(first);
+        let base = first as u64 * C;
+        let mut data = vec![0; ((after as u64 * C).min(new) - base) as usize];
+        for (slot, h) in data.chunks_mut(CHUNK_SIZE).zip(chunks.iter().skip(first)) {
+            let bytes = self.store.get(h).unwrap_or(&[]);
+            let n = bytes.len().min(slot.len());
+            slot[..n].copy_from_slice(&bytes[..n]);
+        }
+        let at = (offset - base) as usize;
+        data[at..at + src.len()].copy_from_slice(src);
+        let kept = if new == old { after.min(chunks.len()) } else { chunks.len() };
+        // Take the new references before dropping the old ones, so a chunk used
+        // by both never disappears in between.
+        let mut list = chunks[..first.min(chunks.len())].to_vec();
+        list.extend(self.rechunk(&data));
+        list.extend_from_slice(&chunks[kept..]);
+        for h in &chunks[first.min(kept)..kept] {
+            self.store.decref(h);
+        }
+        if let Kind::File { chunks, size } = &mut self.get_mut(ino)?.kind {
+            *chunks = list;
+            *size = new;
+        }
+        self.used_bytes = self.used_bytes + new - old;
+        self.touch_mtime(ino);
+        self.bump();
+        Ok(())
     }
 
     // --- Snapshots + mark-sweep GC ----------------------
@@ -1189,11 +1253,12 @@ fn put_u64(out: &mut Vec<u8>, v: u64) {
     out.extend_from_slice(&v.to_le_bytes());
 }
 
-/// Append an inode's mtime/ctime/btime.
-fn put_times(out: &mut Vec<u8>, inode: &Inode) {
+/// Append an inode's mtime/ctime/btime and mode.
+fn put_attrs(out: &mut Vec<u8>, inode: &Inode) {
     put_u64(out, inode.mtime);
     put_u64(out, inode.ctime);
     put_u64(out, inode.btime);
+    out.extend_from_slice(&inode.mode.to_le_bytes());
 }
 
 fn take_byte(bytes: &[u8], p: &mut usize) -> SysResult<u8> {
@@ -1220,11 +1285,12 @@ fn take_u64(bytes: &[u8], p: &mut usize) -> SysResult<u64> {
     Ok(v)
 }
 
-fn take_times(bytes: &[u8], p: &mut usize) -> SysResult<(u64, u64, u64)> {
+fn take_attrs(bytes: &[u8], p: &mut usize) -> SysResult<(u64, u64, u64, u32)> {
     Ok((
         take_u64(bytes, p)?,
         take_u64(bytes, p)?,
         take_u64(bytes, p)?,
+        take_u32(bytes, p)?,
     ))
 }
 
@@ -1282,7 +1348,7 @@ fn parse_manifest_chunks(bytes: &[u8]) -> SysResult<Vec<Hash>> {
     while p < bytes.len() {
         let kind = take_byte(bytes, &mut p)?;
         let _path = take_bytes(bytes, &mut p)?;
-        let _times = take_times(bytes, &mut p)?;
+        let _times = take_attrs(bytes, &mut p)?;
         match kind {
             0 => {}
             1 => {
@@ -1639,43 +1705,13 @@ impl Vfs for MemVfs {
     }
 
     fn write_at(&mut self, ino: Ino, offset: u64, src: &[u8]) -> SysResult<usize> {
-        // Snapshot the file's current chunk list + size (cheap: 32-byte hashes).
-        let (old_chunks, old_size) = match &self.get(ino)?.kind {
-            Kind::File { chunks, size } => (chunks.clone(), *size),
+        let old = match &self.get(ino)?.kind {
+            Kind::File { size, .. } => *size,
             Kind::Dir { .. } => return Err(Errno::Isdir),
             Kind::Symlink { .. } => return Err(Errno::Inval),
         };
-        let start = offset as usize;
-        let new_size = old_size.max(offset + src.len() as u64);
-        // Quota is on *logical* size (what the guest sees), so dedup
-        // never lets a guest exceed its byte budget. A write past quota is
-        // refused whole with `ENOSPC`.
-        let growth = new_size - old_size;
-        if self.used_bytes + growth > self.max_bytes {
-            return Err(Errno::Nospc);
-        }
-        // Read-modify-rechunk. Materializing then re-chunking the whole file is
-        // simple and correct; because identical regions re-hash to the same
-        // chunks, dedup keeps the *physical* delta (and the persisted delta,
-        // Stage 3) to just the changed chunks. `rechunk` increfs the new chunks
-        // before we decref the old, so a chunk shared across the edit never
-        // transiently drops to zero.
-        let mut data = self.materialize(&old_chunks, old_size);
-        if data.len() < new_size as usize {
-            data.resize(new_size as usize, 0);
-        }
-        data[start..start + src.len()].copy_from_slice(src);
-        let new_chunks = self.rechunk(&data);
-        for h in &old_chunks {
-            self.store.decref(h);
-        }
-        if let Kind::File { chunks, size } = &mut self.get_mut(ino)?.kind {
-            *chunks = new_chunks;
-            *size = new_size;
-        }
-        self.used_bytes += growth;
-        self.touch_mtime(ino);
-        self.bump();
+        let end = offset.checked_add(src.len() as u64).ok_or(Errno::Nospc)?;
+        self.splice(ino, offset, src, old.max(end))?;
         Ok(src.len())
     }
 
@@ -1698,6 +1734,39 @@ mod tests {
 
     fn fs() -> MemVfs {
         MemVfs::new()
+    }
+
+    /// Random writes and truncations must match a plain byte vector.
+    #[test]
+    fn writes_match_a_simple_model() {
+        let mut vfs = fs();
+        let ino = vfs.open("/f", OpenOptions { create: true, ..Default::default() }).unwrap();
+        let mut model: Vec<u8> = Vec::new();
+        let mut seed = 7u64;
+        let mut next = |n: u64| {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) % n
+        };
+        for i in 0..400u32 {
+            if next(5) == 0 {
+                let n = next(300_000) as usize;
+                vfs.truncate(ino, n as u64).unwrap();
+                model.resize(n, 0);
+            } else {
+                let (at, n) = (next(280_000) as usize, next(90_000) as usize);
+                if model.len() < at + n {
+                    model.resize(at + n, 0);
+                }
+                model[at..at + n].fill(i as u8);
+                vfs.write_at(ino, at as u64, &vec![i as u8; n]).unwrap();
+            }
+            let mut got = vec![0; model.len() + 10];
+            assert_eq!(vfs.read_at(ino, 0, &mut got).unwrap(), model.len());
+            assert!(got[..model.len()] == model[..], "step {i}");
+            assert_eq!(vfs.used_bytes, model.len() as u64);
+        }
+        vfs.truncate(ino, 0).unwrap();
+        assert_eq!(vfs.chunk_count(), 0, "no chunk reference leaks");
     }
 
     #[test]

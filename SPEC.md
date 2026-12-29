@@ -175,7 +175,9 @@ memory, the cost of emulated memory access, and few trips to the host worker.
 - Large reservations (V8, Go) cost nothing until touched.
 - File mappings: private first; shared writable mappings from M4.
 - Browser limits: 4 GiB maximum, and wasm memory never shrinks. Default budget
-  1 GiB, set at boot. Allocation failure returns `ENOMEM`; per-process limits apply.
+  1 GiB, set at boot. One budget
+  covers all programs. A program that touches new memory when none is left is
+  stopped, as with Linux's out-of-memory handling.
 
 ## 6. Kernel interface
 
@@ -323,9 +325,9 @@ Everything stays available in Git under the tag `v0-js-runtime`.
 |---|---|
 | `vfs.rs`, `vfs/*`, `hash.rs` | Add mode bits, device and socket nodes, page access for `mmap`. On-demand chunks and snapshots fit §6.4 well |
 | `tty.rs` | Add ptmx/pts and the Linux `termios` layout |
-| `process.rs` | Add threads, signals, address space and wait states |
-| `net.rs` | Port table becomes the base of loopback sockets |
-| `limits.rs` | Keep limits; CPU time now counted by the scheduler |
+| `process.rs` | Replaced by `system.rs` in M2: threads, signals, address spaces and waiting |
+| `net.rs` | Removed in M2; loopback sockets are written in M5 |
+| `limits.rs` | Keep storage limits; memory, files and threads are limited by `Config` |
 | `errno.rs` | Renumber: values are currently WASI's, not Linux's |
 | Pipes in `syscall.rs` | Keep the bounded-pipe behaviour; rewrite the rest |
 | `persistence.js`, `preview.js`, `preview-http.js` | Adapt to the new host worker |
@@ -337,7 +339,7 @@ Everything stays available in Git under the tag `v0-js-runtime`.
 | Code | Replaced by |
 |---|---|
 | `packages/workeros-programs` (~22,000 lines) | Upstream Node, npm and tools |
-| `kernel/src/shell/*` (~2,100 lines) | dash |
+| `kernel/src/shell/*` (~2,100 lines) | dash as `/bin/sh`; its parser returns in wsh (M2.5) |
 | `resolver.rs`, `ringbuf.rs`, `caps.rs` | ELF loader, shared memory, network policy |
 | `crates/workeros-codec`, `workeros-node-bundler` | Not needed |
 | Rest of `packages/workeros-web` | `workeros-wasm` and `packages/workeros` |
@@ -362,11 +364,21 @@ Each milestone ends with a check that must pass before the next one starts.
 - *Done when:* static Rust and C programs run natively, and randomised
   instruction tests match QEMU.
 
-**M2 · Processes**
+**M2 · Processes** (done)
 - Page tables, copy-on-write `fork`, `execve`, threads, futexes, signals, pipes,
   terminals. Stage B syscalls.
+- dash is the first test shell, then unmodified bash.
 - *Done when:* dash and our coreutils work interactively, a Go program using
   goroutines runs, and stress tests of `fork` and threads pass repeatedly.
+
+**M2.5 · wsh**
+- Our own interactive shell, an ordinary Rust program with no special kernel
+  support. It starts from the parser in the `v0-js-runtime` tag. History, arrow
+  keys, tab completion and clear errors come first; it is not a full POSIX shell.
+- dash stays `/bin/sh`, because npm scripts and Git hooks need exact POSIX
+  behaviour. bash is an optional package.
+- *Done when:* wsh gives the same results as dash on a shared set of scripts,
+  and works interactively on a terminal.
 
 **M3 · Browser**
 - Shared-memory build, vCPU workers, SDK, terminal demo, OPFS, on-demand images.

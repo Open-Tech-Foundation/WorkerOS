@@ -7,8 +7,9 @@
 > A minimal, headless, Unix-like OS for browser workers, designed to run real
 > ARM64 programs unmodified: Node, Python, Go, Rust, Git and shells.
 
-**Status: in development.** Static, single-threaded ARM64 programs run with the
-native runner. Nothing runs in a browser yet. The design, plan and progress gates
+**Status: in development.** dash, bash, our coreutils and Go programs run with the
+native runner: processes, threads, signals, pipes and terminals work. Nothing runs
+in a browser yet, and there is no networking. The design, plan and progress gates
 are in [SPEC.md](SPEC.md); supported system calls are in
 [docs/syscalls.md](docs/syscalls.md).
 
@@ -40,14 +41,18 @@ cargo build -p workeros-wasm --release --target wasm32-unknown-unknown
 
 # Run an ARM64 program
 cargo run --release -p workeros-cli -- run ./hello one two
+
+# Make a small ARM64 system in ./root and open its shell (needs the image below)
+tests/guest/root.sh root
+cargo run --release -p workeros-cli -- run --root root /bin/bash
 ```
 
-Comparing with QEMU needs Docker:
+Comparing with QEMU and Linux needs Docker and Go:
 
 ```sh
 docker build -t workeros-test-tools tests/toolchain
 tests/toolchain/cpudiff.sh 400000 1   # random instructions
-tests/guest/run.sh                    # C and Rust programs
+tests/guest/run.sh                    # C, Rust and Go programs, dash and bash
 ```
 
 ## Earlier design

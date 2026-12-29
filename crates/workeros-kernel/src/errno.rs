@@ -64,6 +64,24 @@ pub enum Errno {
     Notty = 25,
     /// Syscall not implemented.
     Nosys = 38,
+    /// Operation not permitted.
+    Perm = 1,
+    /// Interrupted by a signal.
+    Intr = 4,
+    /// Input/output error.
+    Io = 5,
+    /// No such device.
+    Nxio = 6,
+    /// Argument list too long.
+    Toobig = 7,
+    /// No child processes.
+    Child = 10,
+    /// In use.
+    Busy = 16,
+    /// Result does not fit.
+    Range = 34,
+    /// The time limit passed.
+    Timedout = 110,
 }
 
 impl Errno {
@@ -103,6 +121,15 @@ mod tests {
             (Errno::Pipe, 32),
             (Errno::Spipe, 29),
             (Errno::Srch, 3),
+            (Errno::Perm, 1),
+            (Errno::Intr, 4),
+            (Errno::Io, 5),
+            (Errno::Nxio, 6),
+            (Errno::Toobig, 7),
+            (Errno::Child, 10),
+            (Errno::Busy, 16),
+            (Errno::Range, 34),
+            (Errno::Timedout, 110),
             (Errno::Noexec, 8),
             (Errno::Nomem, 12),
             (Errno::Acces, 13),

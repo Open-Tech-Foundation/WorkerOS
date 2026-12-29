@@ -2061,6 +2061,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "uu_chmod"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "cc20efd2464a988eb417a67030ce4e500d68270c5b7df1f3b40d2ea7f4947ce5"
+dependencies = [
+ "clap",
+ "fluent",
+ "thiserror",
+ "uucore",
+]
+
+[[package]]
 name = "uu_cksum"
 version = "0.9.0"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -2419,6 +2431,18 @@ dependencies = [
  "thiserror",
  "uucore",
  "windows-sys",
+]
+
+[[package]]
+name = "uu_rmdir"
+version = "0.9.0"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "205e0b6dfc2a23ac9f634b96289aa5f196fad44267c7518639b60891bc7056ab"
+dependencies = [
+ "clap",
+ "fluent",
+ "libc",
+ "uucore",
 ]
 
 [[package]]
@@ -2917,6 +2941,7 @@ dependencies = [
  "uu_base64",
  "uu_basename",
  "uu_cat",
+ "uu_chmod",
  "uu_cksum",
  "uu_comm",
  "uu_cp",
@@ -2944,6 +2969,7 @@ dependencies = [
  "uu_readlink",
  "uu_realpath",
  "uu_rm",
+ "uu_rmdir",
  "uu_seq",
  "uu_shuf",
  "uu_sleep",

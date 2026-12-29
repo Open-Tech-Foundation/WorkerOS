@@ -9,6 +9,7 @@ The format follows [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
   and cache maintenance, with a cache of decoded blocks. Random single
   instructions are compared with QEMU, and `tests/golden.bin` keeps 20,000 of
   those results for `cargo test`.
+- `Cpu` can be cloned for `fork`, and `clear_exclusive` ends an exclusive access.
 
 ### Known limits
 - Rounding is always to nearest. `FPCR` modes are stored but not applied, and
