@@ -5,7 +5,8 @@ const EXAMPLES = [
   "primes 20",
   "for i in 3 1 2; do echo $i; done | sort",
   "sleep 1 & jobs; wait; echo done",
-  "cat /etc/about",
+  'node -p "process.version"',
+  'python3 -c "print(2**100)"',
 ];
 
 export default function Playground() {

@@ -42,10 +42,16 @@ const compile = (url) =>
     throw e;
   }));
 
+/** An add-on's name, or the URL of a folder made by `workeros image`. */
+const locate = (addOn, folder) =>
+  /^[\w-][\w.-]*$/.test(addOn) ? new URL(`${addOn}/`, folder).href : new URL(addOn, document.baseURI).href;
+
 /** Start a system. */
 export async function boot(options = {}) {
-  const { image = [], memory = "1GiB", processes = 1000, persist, trace = false, onLog, onSaveError } = options;
+  const { add = [], memory = "1GiB", processes = 1000, persist, trace = false, onLog, onSaveError } = options;
   const module = await compile(options.wasm ?? new URL("../workeros.wasm", import.meta.url));
+  const base = new URL(options.base ?? new URL("../base/", import.meta.url), document.baseURI).href;
+  const folder = new URL(options.addOns ?? new URL("../add-ons/", import.meta.url), document.baseURI);
   const os = new WorkerOS(onLog, onSaveError);
   try {
     await os._ask("boot", {
@@ -54,7 +60,7 @@ export async function boot(options = {}) {
       processes,
       persist,
       trace,
-      image: [image].flat().map((url) => new URL(url, document.baseURI).href),
+      images: [base, ...add.map((a) => locate(String(a), folder))],
     });
   } catch (e) {
     os._stop(e);

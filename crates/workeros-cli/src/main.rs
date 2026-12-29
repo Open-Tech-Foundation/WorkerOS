@@ -266,34 +266,72 @@ fn run(file: &str, args: &[&str], o: &Options) -> Result<ExitCode, String> {
     Ok(ExitCode::from(code))
 }
 
-/// Write `index.bin` and a data file: see `packages/workeros/src/image.js`.
+/// How much data goes in one file of an image, before compression. Programs jump
+/// around in their code, so larger pieces would load much that is never used.
+const PIECE: usize = 256 << 10;
+
+/// Write `index.bin` and the compressed pieces: see `packages/workeros/src/image.js`.
 fn image(dir: &str, out: &str) -> Result<(), String> {
     let mut s = System::new(Config::default());
     let start = s.vfs.base();
     copy_tree(&mut s, Path::new(dir), "")?;
     let (layer, chunks) = s.vfs.layer(&start);
-    let mut names = sha256(&layer).to_vec();
-    names.truncate(8);
-    let name = format!("data-{}.bin", names.iter().map(|b| format!("{b:02x}")).collect::<String>());
-    // Chunks are stored in the order files use them, so that a file is one range.
-    let (mut data, mut table) = (Vec::new(), Vec::new());
+    // Chunks are stored in the order files use them, so that a file is in few pieces.
+    let mut table = Vec::new();
+    let mut pieces: Vec<(u32, Vec<u8>)> = Vec::new();
     for h in s.vfs.chunk_order(&chunks) {
         let bytes = s.vfs.chunk(&h).unwrap_or(&[]);
         table.extend(h);
         table.extend((bytes.len() as u32).to_le_bytes());
-        data.extend(bytes);
+        match pieces.last_mut() {
+            Some((n, data)) if data.len() + bytes.len() <= PIECE => {
+                *n += 1;
+                data.extend(bytes);
+            }
+            _ => pieces.push((1, bytes.to_vec())),
+        }
     }
-    let mut index = b"WOI1".to_vec();
-    for part in [name.as_bytes(), &layer, &table] {
+    let bad = |e: std::io::Error| format!("{out}: {e}");
+    let folder = Path::new(out);
+    std::fs::create_dir_all(folder).map_err(bad)?;
+
+    // A piece is named by its contents, so browsers can keep it forever.
+    let write = |(n, data): &(u32, Vec<u8>)| -> std::io::Result<(Vec<u8>, usize)> {
+        let packed = gzip(data)?;
+        let name = &sha256(&packed)[..16];
+        let file: String = name.iter().map(|b| format!("{b:02x}")).collect();
+        std::fs::write(folder.join(file + ".bin"), &packed)?;
+        Ok(([name, &n.to_le_bytes()].concat(), packed.len()))
+    };
+    let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+    let share = pieces.len().div_ceil(threads).max(1);
+    let written: Vec<_> = std::thread::scope(|scope| {
+        let jobs: Vec<_> =
+            pieces.chunks(share).map(|c| scope.spawn(move || c.iter().map(write).collect::<Vec<_>>())).collect();
+        jobs.into_iter().flat_map(|j| j.join().expect("no panic")).collect()
+    });
+    let (mut list, mut size) = (Vec::new(), 0);
+    for w in written {
+        let (entry, n) = w.map_err(bad)?;
+        list.extend(entry);
+        size += n;
+    }
+    let mut index = Vec::new();
+    for part in [&layer, &table, &list] {
         index.extend((part.len() as u32).to_le_bytes());
         index.extend(part);
     }
-    let bad = |e: std::io::Error| format!("{out}: {e}");
-    std::fs::create_dir_all(out).map_err(bad)?;
-    std::fs::write(Path::new(out).join(&name), &data).map_err(bad)?;
-    std::fs::write(Path::new(out).join("index.bin"), &index).map_err(bad)?;
-    println!("{out}: index {} KiB, data {} KiB", index.len() / 1024, data.len() / 1024);
+    let index = [b"WOI2".to_vec(), gzip(&index).map_err(bad)?].concat();
+    std::fs::write(folder.join("index.bin"), &index).map_err(bad)?;
+    let full: usize = pieces.iter().map(|p| p.1.len()).sum();
+    println!("{out}: index {} KiB, {} pieces, {} KiB ({} KiB unpacked)", index.len() / 1024, pieces.len(), size / 1024, full / 1024);
     Ok(())
+}
+
+fn gzip(data: &[u8]) -> std::io::Result<Vec<u8>> {
+    let mut w = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::best());
+    w.write_all(data)?;
+    w.finish()
 }
 
 fn main() -> ExitCode {

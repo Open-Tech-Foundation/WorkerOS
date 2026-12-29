@@ -53,7 +53,7 @@ cp tests/guest/*.c tests/guest/*.rs tests/guest/shell.sh tests/guest/bash.sh "$d
 (cd "$dir" && tar cf - *.c *.rs shell.sh bash.sh input.txt |
   docker run --rm -i --network none workeros-test-tools sh -c "$(cat "$dir/build.sh")" >"$dir/out.tar" &&
   tar -C "$dir/out" -xf out.tar || touch out/failed) &
-(tests/guest/root.sh "$dir/root" || touch "$dir/out/failed") &
+(images/files.sh "$dir/root" base bash || touch "$dir/out/failed") &
 (cd tests/guest/go && export GO111MODULE=off CGO_ENABLED=0 &&
   GOOS=linux GOARCH=arm64 go build -o "$dir/out/go" main.go && go build -o "$dir/native" main.go &&
   cd "$dir" && ./native >out/go.want && echo "exit 0" >>out/go.want || touch "$dir/out/failed") &

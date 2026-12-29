@@ -3,6 +3,8 @@
 /*.wasm
   Content-Type: application/wasm
 
-# The name of an image's data file changes with its contents.
-/os/image/data-*
-  Cache-Control: public, max-age=31536000, immutable
+# Pieces of programs are named by their contents. The playground keeps them itself.
+/os/base/*
+  Cache-Control: no-cache
+/os/add-ons/*
+  Cache-Control: no-cache

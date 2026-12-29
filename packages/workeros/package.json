@@ -12,5 +12,5 @@
     },
     "./workeros.wasm": "./workeros.wasm"
   },
-  "files": ["src", "workeros.wasm"]
+  "files": ["src", "base", "workeros.wasm"]
 }

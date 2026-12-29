@@ -27,3 +27,5 @@ node_modules/
 packages/*/dist/
 website/dist/
 packages/workeros/workeros.wasm
+packages/workeros/base/
+packages/workeros/add-ons/

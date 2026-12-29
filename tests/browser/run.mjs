@@ -10,7 +10,17 @@ const folders = args.map((a) => a.split("=")).sort((a, b) => b[0].length - a[0].
 const server = await serve(0, folders, (_, size) => {
   globalThis.served += size;
   globalThis.requests++;
-});
+}, trouble);
+/** Problems that tests ask for: files under /flaky/ fail once, /down/ can go away. */
+const failed503 = new Set();
+let down = false;
+function trouble(req, res) {
+  if (req.url === "/go-down") return (down = true), res.end(), true;
+  if (req.url.startsWith("/down/") && down) return req.socket.destroy(), true;
+  if (!req.url.startsWith("/flaky/") || failed503.has(req.url)) return false;
+  failed503.add(req.url);
+  return res.writeHead(503).end(), true;
+}
 const url = `http://localhost:${server.address().port}/?${set}`;
 // Private windows do not save files, so use a normal profile.
 const profile = await mkdtemp(join(tmpdir(), "profile-"));

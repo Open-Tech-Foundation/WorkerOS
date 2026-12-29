@@ -52,9 +52,12 @@ async function compare(os, name, command, args, { cwd = "/tmp", input = "" } = {
 /** Playwright's WebKit for Linux has no `navigator.storage`. Safari does. */
 const noStorage = () => !navigator.storage?.getDirectory && "skipped: this browser build cannot save files";
 
+/** What the tests of the system itself need besides the built-in programs. */
+const ADD = ["bash", "/image"];
+
 globalThis.tests = {
   async "programs, compared with Linux"() {
-    const os = await boot({ image: "/image" });
+    const os = await boot({ add: ADD });
     const input = await file("/guest/input.txt");
     // All at once: programs must not disturb each other. Each has its own folder.
     const programs = ["hello-musl", "hello-glibc", "std-rust", "proc-musl", "proc-glibc", "threads-musl", "threads-glibc", "go"];
@@ -71,7 +74,7 @@ globalThis.tests = {
   },
 
   async "terminals and job control"() {
-    const os = await boot({ image: "/image" });
+    const os = await boot({ add: ADD });
     const term = await os.terminal({ command: "/bin/bash", args: ["--norc", "-i"], cols: 90, rows: 20 });
     const see = screen(term);
     await see(/bash.*\$ /, "prompt");
@@ -120,7 +123,7 @@ globalThis.tests = {
   },
 
   async "streams, limits and errors"() {
-    const os = await boot({ image: "/image" });
+    const os = await boot({ add: ADD });
     equal(await os.exec("sh", ["-c", "cat; echo err >&2; exit 3"], { input: "héllo\n" }), { code: 3, signal: null, reason: "exit", stdout: "héllo\n", stderr: "err\n" }, "exec");
     equal((await os.exec("sh", ["-c", "echo $A$PWD"], { env: { A: "x=" }, cwd: "/bin" })).stdout, "x=/bin\n", "env and cwd");
     // Much more than any buffer holds, both ways.
@@ -160,14 +163,14 @@ globalThis.tests = {
     await os.shutdown();
 
     // A program that uses too much memory ends; the system goes on.
-    const small = await boot({ image: "/image", memory: "40MiB" });
+    const small = await boot({ add: ADD, memory: "40MiB" });
     equal((await small.exec("dd", ["if=/dev/zero", "of=/dev/null", "bs=100M", "count=1"])).reason, "memory", "out of memory");
     equal((await small.exec("echo", ["ok"])).stdout, "ok\n", "after running out of memory");
     await small.shutdown();
   },
 
   async "files from the page"() {
-    const os = await boot({ image: "/image" });
+    const os = await boot({ add: ADD });
     const { fs } = os;
     await fs.mkdir("/a/b/c");
     await fs.write("/a/b/run.sh", "#!/bin/sh\necho \"from $0\"\n", { mode: 0o755 });
@@ -187,25 +190,55 @@ globalThis.tests = {
     await os.shutdown();
   },
 
-  async "an image from a server without ranges"() {
-    const os = await boot({ image: "/plain/image" });
-    equal((await os.exec("bash", ["-c", "echo ok"])).stdout, "ok\n", "bash");
+  async "the built-in system, and missing add-ons"() {
+    const os = await boot();
+    equal((await os.exec("sh", ["-c", "ls /bin | grep -cx -e ls -e sh -e bash"])).stdout, "2\n", "a shell and tools, no bash");
     await os.shutdown();
-    await rejects(boot({ image: "/nothing" }), `${location.origin}/nothing/index.bin: 404 Not Found`, "missing image");
+    await rejects(boot({ add: ["nothing"] }), `${location.origin}/sdk/add-ons/nothing/index.bin: 404 Not Found`, "missing add-on");
+    await rejects(boot({ add: ["/sdk/src/index.js"] }), `${location.origin}/sdk/src/index.js/index.bin: 404 Not Found`, "missing image");
+  },
+
+  async "add-ons over a bad connection, and without one"() {
+    const says = async (url, what) => {
+      const os = await boot({ add: [url] });
+      equal((await os.exec("bash", ["-c", "echo ok"])).stdout, "ok\n", what);
+      await os.shutdown();
+    };
+    await says("/flaky/bash", "every file failed once");
+    const cache = await caches.open("workeros-images");
+    // Playwright's WebKit for Linux accepts files and forgets them.
+    await cache.put("/probe", new Response("x"));
+    if (!(await cache.match("/probe"))) return "skipped the rest: this browser build keeps no cache";
+    const kept = async (folder) => (await cache.keys()).filter((r) => new URL(r.url).pathname.startsWith(folder));
+    // Pieces are written to the cache in the background.
+    await says("/down/bash", "first use");
+    await sleep(300);
+    await fetch("/go-down");
+    await says("/down/bash", "from the cache only");
+    const pieces = (await kept("/flaky/bash/")).filter((r) => !r.url.endsWith("index.bin"));
+    if (!pieces.length) throw new Error("nothing was kept");
+    for (const r of pieces) await cache.put(r, new Response("damaged"));
+    // A piece of an older version of the image.
+    await cache.put("/flaky/bash/old.bin", new Response("old"));
+    await cache.put("/flaky/bash/index.bin", new Response("old"));
+    await says("/flaky/bash", "a damaged cache");
+    await sleep(300);
+    equal((await kept("/flaky/bash/old.bin")).length, 0, "pieces of the old version");
+    return `${pieces.length} pieces used`;
   },
 
   /** Run before a reload, and `saved` after it. */
   async "saving, before a reload"() {
     if (noStorage()) return noStorage();
     await rejects(boot({ persist: "../x" }), "EINVAL", "bad name");
-    const os = await boot({ image: "/image", persist: "test" });
+    const os = await boot({ add: ADD, persist: "test" });
     const script = `mkdir -p /work/d && cd /work && for i in 1 2 3 4 5; do echo "file $i" > d/$i; done
       ln d/1 hard; ln -s d/2 soft; seq 1 30000 > big; echo changed > /etc/motd; rm /etc/removed; chmod 700 d/3; echo x > /tmp/t`;
     await os.exec("sh", ["-c", script]);
     // `dd conv=fsync` returns only when the file is saved: the page may go away at once.
     const r = await os.exec("dd", ["of=/work/synced", "conv=fsync"], { input: "safe" });
     equal(r.code, 0, `dd: ${r.stderr}`);
-    await rejects(boot({ image: "/image", persist: "test" }), "EBUSY", "second use");
+    await rejects(boot({ add: ADD, persist: "test" }), "EBUSY", "second use");
     await rejects(deleteSaved("test"), "EBUSY", "deleting while in use");
     // Not saved explicitly, and no shutdown.
   },
@@ -215,7 +248,7 @@ globalThis.tests = {
     // The browser may need a moment to release the file of the page before.
     for (let i = 0; !os; i++) {
       try {
-        os = await boot({ image: "/image", persist: "test" });
+        os = await boot({ add: ADD, persist: "test" });
       } catch (e) {
         if (i === 20 || !/in use/.test(e.message)) throw e;
         await sleep(100);
@@ -233,13 +266,13 @@ globalThis.tests = {
     }
     await os.fs.remove("/work/churn");
     await os.shutdown();
-    os = await boot({ image: "/image", persist: "test" });
+    os = await boot({ add: ADD, persist: "test" });
     equal(await run(check), want, "after compaction and a restart");
     const { usage } = await navigator.storage.estimate();
     await os.shutdown();
     await deleteSaved("test");
     await deleteSaved("test"); // nothing there is not an error
-    os = await boot({ image: "/image", persist: "test" });
+    os = await boot({ add: ADD, persist: "test" });
     await rejects(os.fs.stat("/work"), "ENOENT", "after deleting");
     await os.shutdown();
     return `${Math.round((usage ?? 0) / 1024)} KiB stored`;
@@ -247,7 +280,7 @@ globalThis.tests = {
 
   async "speed"() {
     const t0 = performance.now();
-    const os = await boot({ image: "/image" });
+    const os = await boot({ add: ADD });
     const t1 = performance.now();
     await os.exec("dash", ["-c", "echo"]);
     const t2 = performance.now();
@@ -261,11 +294,18 @@ globalThis.tests = {
 
 /** Tests of `/?runtimes`: the official builds of Node and Python. */
 const runtimes = {
+  // These come first, while nothing is in the browser's cache.
+  async "first start of node"() {
+    return firstStart("node", "node", ["-e", "1"]);
+  },
+  async "first start of python"() {
+    return firstStart("python", "python3", ["-c", "1"]);
+  },
   async "node and python, compared with Linux"() {
     const input = await file("/guest/input.txt");
     const run = async (name, program, ...args) => {
       // Each in a worker of its own, to use several cores.
-      const os = await boot({ image: "/image" });
+      const os = await boot({ add: ["node", "python", "/image"] });
       const time = await compare(os, name, program, args, { cwd: "/t", input });
       await os.shutdown();
       return time;
@@ -277,23 +317,21 @@ const runtimes = {
     ]);
     return times.join(", ");
   },
-  async "first start of node"() {
-    return firstStart("node", ["-e", "1"]);
-  },
-  async "first start of python"() {
-    return firstStart("python3", ["-c", "1"]);
-  },
 };
-async function firstStart(program, args) {
-  const os = await boot({ image: "/image" });
+/** Start a program for the first time, again, and in a new system. */
+async function firstStart(addOn, program, args) {
   const times = [];
-  for (let i = 0; i < 2; i++) {
-    const start = performance.now();
-    equal((await os.exec(program, args)).code, 0, program);
-    times.push(Math.round(performance.now() - start));
+  for (const again of [true, false]) {
+    let start = performance.now();
+    const os = await boot({ add: [addOn] });
+    for (let i = 0; i < (again ? 2 : 1); i++) {
+      equal((await os.exec(program, args)).code, 0, program);
+      times.push(Math.round(performance.now() - start));
+      start = performance.now();
+    }
+    await os.shutdown();
   }
-  await os.shutdown();
-  return `${times[0]} ms, then ${times[1]} ms`;
+  return `${times[0]} ms, then ${times[1]} ms, new system ${times[2]} ms`;
 }
 if (location.search === "?runtimes") globalThis.tests = runtimes;
 globalThis.ready = true;

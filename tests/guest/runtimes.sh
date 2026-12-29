@@ -7,7 +7,7 @@ cd "$(dirname "$0")/../.."
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 cargo build -q --release -p workeros-cli &
-(tests/guest/root.sh "$dir/root" && images/runtimes.sh "$dir/root" node python && touch "$dir/made") &
+(images/files.sh "$dir/root" base bash node python && touch "$dir/made") &
 wait
 [ -e "$dir/made" ] || { echo "the system was not made" >&2; exit 1; }
 bin=$PWD/${CARGO_TARGET_DIR:-target}/release/workeros

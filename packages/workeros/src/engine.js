@@ -276,7 +276,7 @@ const file = (op, mode, ...paths) => {
 const json = (n) => JSON.parse(decoder.decode(output(n)));
 
 const requests = {
-  async boot({ module, memory: mib, processes, persist, image, trace }) {
+  async boot({ module, memory: mib, processes, persist, images: urls, trace }) {
     const host = {
       realtime: () => Date.now(),
       monotonic: () => performance.now(),
@@ -286,7 +286,7 @@ const requests = {
       },
       log: (at, length) => postMessage({ event: "log", line: decoder.decode(memory(at, length).slice()) }),
     };
-    const loadingImages = Promise.all(image.map((url) => Image.open(url)));
+    const loadingImages = Promise.all(urls.map((url) => Image.open(url)));
     wasm = (await WebAssembly.instantiate(module, { host })).exports;
     wasm.wos_boot(mib, processes, Boolean(persist), trace);
     images = await loadingImages;

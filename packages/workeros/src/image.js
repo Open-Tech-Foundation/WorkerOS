@@ -1,52 +1,80 @@
 // Read-only images, loaded in pieces when programs use them.
 //
-// `workeros image DIR OUT` makes two files. `index.bin` is loaded at boot: "WOI1",
-// then three fields (a 32-bit length, then data): the data file's name, the file
-// tree as a kernel layer, and a table of chunks (hash, 32-bit length) in the order
-// they are in the data file. The data file's name changes with its contents, so it
-// can be cached forever.
+// `workeros image DIR OUT` makes `index.bin`, which is loaded at boot, and pieces.
+// `index.bin` is "WOI2", then, compressed, three fields (a 32-bit length, then
+// data): the file tree as a kernel layer, a table of chunks (hash, 32-bit length),
+// and a table of pieces (16 bytes that name it, 32-bit number of chunks). Pieces
+// hold the chunks in the order of the table, compressed with gzip.
+//
+// Pieces are named by their contents and kept in the browser's cache, so each is
+// loaded once, and programs that ran before also start without a network.
 
 import { hex } from "./store.js";
 
-/**
- * How much a request asks for. It starts small, because programs jump around in
- * their code, and doubles while reading goes on where the last request ended.
- */
-const READ_AHEAD = [128 << 10, 2 << 20];
-/** Chunks this close together are loaded in one request. */
-const GAP = 128 << 10;
+const MAGIC = 0x32494f57;
+const CACHE = "workeros-images";
+/** Load at most this many pieces ahead while a file is read in order. */
+const AHEAD = 8;
+/** Wait this long before trying again, in milliseconds. */
+const RETRIES = [300, 1500];
 
 export class Image {
   static async open(url) {
     const base = new URL(url.endsWith("/") ? url : `${url}/`);
-    const index = new Uint8Array(await fetchBytes(new URL("index.bin", base), { cache: "no-cache" }));
-    const view = new DataView(index.buffer);
-    if (index.length < 4 || view.getUint32(0, true) !== 0x31494f57) throw new Error(`${base}: not a WorkerOS image`);
-    let at = 4;
-    const field = () => {
-      const length = view.getUint32(at, true);
-      at += 4 + length;
-      if (at > index.length) throw new Error(`${base}: damaged image`);
-      return index.subarray(at - length, at);
-    };
-    return new Image(base, new TextDecoder().decode(field()), field(), field());
+    // Private windows and pages without HTTPS may have no cache.
+    const cache = await globalThis.caches?.open(CACHE).catch(() => undefined);
+    const at = new URL("index.bin", base).href;
+    let index;
+    try {
+      index = await load(at, { cache: "no-cache" });
+    } catch (e) {
+      const kept = e.status ? undefined : await cache?.match(at);
+      if (!kept) throw e;
+      return Image.#read(base, new Uint8Array(await kept.arrayBuffer()), cache);
+    }
+    const image = await Image.#read(base, index, cache);
+    image.#keep(at, index).catch(() => {}); // it works without
+    return image;
   }
 
-  constructor(base, name, layer, table) {
-    this.url = new URL(name, base);
+  static async #read(base, index, cache) {
+    if (index.length < 4 || new DataView(index.buffer).getUint32(0, true) !== MAGIC) {
+      throw new Error(`${base}: not an image for this version of WorkerOS`);
+    }
+    const data = await unpack(index.subarray(4)).catch(() => new Uint8Array(0));
+    const view = new DataView(data.buffer);
+    let at = 0;
+    const field = () => {
+      const length = at + 4 <= data.length ? view.getUint32(at, true) : Infinity;
+      at += 4 + length;
+      if (at > data.length) throw new Error(`${base}: damaged image`);
+      return data.subarray(at - length, at);
+    };
+    return new Image(base, field(), field(), field(), cache);
+  }
+
+  constructor(base, layer, table, pieces, cache) {
+    this.url = base;
     this.layer = layer;
-    this.whole = null;
-    this.list = [];
+    this.cache = cache;
+    /** Chunk name → number of the piece it is in. */
     this.where = new Map();
-    /** Where recent requests ended: chunk number → size of the next one. */
-    this.ends = new Map();
-    const view = new DataView(table.buffer, table.byteOffset, table.length);
-    let offset = 0;
-    for (let i = 0; i + 36 <= table.length; i += 36) {
-      const length = view.getUint32(i + 32, true);
-      this.where.set(hex(table.subarray(i, i + 32)), this.list.length);
-      this.list.push({ offset, length });
-      offset += length;
+    /** { url, lengths: of its chunks } */
+    this.pieces = [];
+    /** Pieces being loaded: number → promise of their chunks. */
+    this.loading = new Map();
+    /** Where reading in order would go on: piece number → how many to load ahead. */
+    this.next = new Map();
+    const sizes = new DataView(table.buffer, table.byteOffset, table.length);
+    const counts = new DataView(pieces.buffer, pieces.byteOffset, pieces.length);
+    let chunk = 0;
+    for (let i = 0; i + 20 <= pieces.length; i += 20) {
+      const lengths = [];
+      for (let n = counts.getUint32(i + 16, true); n > 0; n--, chunk += 36) {
+        this.where.set(hex(table.subarray(chunk, chunk + 32)), this.pieces.length);
+        lengths.push(sizes.getUint32(chunk + 32, true));
+      }
+      this.pieces.push({ url: new URL(`${hex(pieces.subarray(i, i + 16))}.bin`, base).href, lengths });
     }
   }
 
@@ -56,47 +84,87 @@ export class Image {
 
   /** Load chunks, calling `got(bytes)` for each, including some extra ones. */
   async load(names, got) {
-    const wanted = names.map((n) => this.where.get(n)).sort((a, b) => a - b);
-    const ranges = [];
+    const wanted = new Set(names.map((n) => this.where.get(n)));
+    const ahead = new Set();
     for (const i of wanted) {
-      const { offset, length } = this.list[i];
-      const last = ranges.at(-1);
-      if (last && offset <= last.end + GAP) last.to = Math.max(last.to, i);
-      else ranges.push({ from: i, to: i, end: 0 });
-      ranges.at(-1).end = offset + length;
+      const n = this.next.get(i) ?? 0;
+      this.next.delete(i);
+      for (let k = i + 1; k <= i + n && k < this.pieces.length; k++) if (!wanted.has(k)) ahead.add(k);
+      this.next.set(i + n + 1, Math.min(n * 2 || 1, AHEAD));
+      if (this.next.size > 64) this.next.delete(this.next.keys().next().value);
     }
-    await Promise.all(
-      ranges.map(async (r) => {
-        const start = this.list[r.from].offset;
-        const ahead = Math.min(this.ends.get(r.from) ?? READ_AHEAD[0], READ_AHEAD[1]);
-        this.ends.delete(r.from);
-        while (r.to + 1 < this.list.length && this.list[r.to + 1].offset - start < ahead) r.to++;
-        this.ends.set(r.to + 1, ahead * 2);
-        if (this.ends.size > 64) this.ends.delete(this.ends.keys().next().value);
-        const end = this.list[r.to].offset + this.list[r.to].length;
-        const data = await this.#range(start, end);
-        for (let i = r.from; i <= r.to; i++) {
-          const { offset, length } = this.list[i];
-          got(data.subarray(offset - start, offset - start + length));
-        }
-      }),
-    );
+    const give = async (i) => (await this.#piece(i)).forEach(got);
+    // Nobody waits for these yet. If they fail, they are loaded again when needed.
+    for (const i of ahead) give(i).catch(() => {});
+    await Promise.all([...wanted].map(give));
   }
 
-  async #range(start, end) {
-    if (!this.whole) {
-      const r = await fetch(this.url, { headers: { Range: `bytes=${start}-${end - 1}` } });
-      if (r.status === 206) return new Uint8Array(await r.arrayBuffer());
-      if (!r.ok) throw new Error(`${this.url}: ${r.status}`);
-      // This server does not support ranges and sent everything.
-      this.whole = new Uint8Array(await r.arrayBuffer());
+  #piece(i) {
+    let p = this.loading.get(i);
+    if (!p) {
+      p = this.#fetch(this.pieces[i]).finally(() => this.loading.delete(i));
+      this.loading.set(i, p);
     }
-    return this.whole.subarray(start, end);
+    return p;
+  }
+
+  async #fetch({ url, lengths }) {
+    const split = async (packed) => {
+      const data = await unpack(packed);
+      let at = 0;
+      const chunks = lengths.map((n) => data.subarray(at, (at += n)));
+      if (at !== data.length) throw new Error(`${url}: damaged`);
+      return chunks;
+    };
+    const kept = await this.cache?.match(url).catch(() => undefined);
+    if (kept) {
+      try {
+        return await split(new Uint8Array(await kept.arrayBuffer()));
+      } catch {
+        // Damaged in the cache: load it again.
+      }
+    }
+    const packed = await load(url);
+    const chunks = await split(packed);
+    // When there is no room, it is loaded again next time.
+    this.cache?.put(url, new Response(packed)).catch(() => {});
+    return chunks;
+  }
+
+  /** Keep the index for use without a network, and drop pieces of older versions. */
+  async #keep(at, index) {
+    if (!this.cache) return;
+    const old = await this.cache.match(at);
+    if (old) {
+      const before = new Uint8Array(await old.arrayBuffer());
+      if (before.length === index.length && before.every((b, i) => b === index[i])) return;
+      const used = new Set(this.pieces.map((p) => p.url));
+      for (const { url } of await this.cache.keys()) {
+        if (new URL(".", url).href === this.url.href && !used.has(url)) await this.cache.delete(url);
+      }
+    }
+    await this.cache.put(at, new Response(index));
   }
 }
 
-async function fetchBytes(url, options) {
-  const r = await fetch(url, options);
-  if (!r.ok) throw new Error(`${url}: ${r.status} ${r.statusText}`);
-  return r.arrayBuffer();
+async function unpack(data) {
+  const stream = new Response(data).body.pipeThrough(new DecompressionStream("gzip"));
+  return new Uint8Array(await new Response(stream).arrayBuffer());
+}
+
+/** Fetch a file, trying again after network and server problems. */
+async function load(url, options) {
+  for (let i = 0; ; i++) {
+    let error;
+    try {
+      const r = await fetch(url, options);
+      if (r.ok) return new Uint8Array(await r.arrayBuffer());
+      error = Object.assign(new Error(`${url}: ${r.status} ${r.statusText}`), { status: r.status });
+    } catch (e) {
+      error = new Error(`${url}: ${e.message}`);
+    }
+    const temporary = !error.status || error.status === 429 || error.status >= 500;
+    if (!temporary || i === RETRIES.length) throw error;
+    await new Promise((r) => setTimeout(r, RETRIES[i]));
+  }
 }

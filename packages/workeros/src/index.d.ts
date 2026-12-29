@@ -1,6 +1,11 @@
 export interface BootOptions {
-  /** URL of an image made by `workeros image`, or several, applied in order. */
-  image?: string | URL | (string | URL)[];
+  /**
+   * Programs to add to the built-in shell and tools: names of add-ons, such as
+   * "node", or URLs of folders made by `workeros image`. Applied in order.
+   */
+  add?: (string | URL)[];
+  /** Folder with the add-ons that `add` names. Default: `add-ons/` in this package. */
+  addOns?: string | URL;
   /** Memory for all programs together: "1GiB" (the default), "512MiB", or MiB. */
   memory?: string | number;
   /** The most processes and threads at a time. Default 1000. */
@@ -19,6 +24,8 @@ export interface BootOptions {
   onSaveError?: (error: Error) => void;
   /** Where to load `workeros.wasm` from. Default: beside this package. */
   wasm?: string | URL;
+  /** Folder with the built-in shell and tools. Default: `base/` in this package. */
+  base?: string | URL;
 }
 
 export interface RunOptions {

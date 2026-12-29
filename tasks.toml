@@ -71,6 +71,16 @@ run = "docker build -q -t workeros-test-tools tests/toolchain"
 [tasks.wasm]
 run = "packages/workeros/build.sh"
 
+# The programs in every system: dash, coreutils and grep.
+[tasks.base]
+deps = ["tools"]
+run = "images/make.sh packages/workeros base"
+
+# Images of bash, Node and Python in target/add-ons, for any web server.
+[tasks.add-ons]
+deps = ["tools"]
+run = "images/make.sh target/add-ons bash node python"
+
 [tasks.demo]
 deps = ["tools", "install"]
 run = "examples/terminal/run.sh"

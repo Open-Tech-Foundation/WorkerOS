@@ -11,6 +11,6 @@ authors.workspace = true
 name = "workeros"
 path = "src/main.rs"
 
-
 [dependencies]
+flate2 = "1"
 workeros-kernel = { path = "../workeros-kernel" }

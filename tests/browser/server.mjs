@@ -1,5 +1,4 @@
 // A static file server for tests and the demo: node server.mjs PORT [/url=]DIR...
-// Supports ranges, which WorkerOS images use. `?plain` answers without them.
 import { createReadStream } from "node:fs";
 import { stat } from "node:fs/promises";
 import { createServer } from "node:http";
@@ -7,8 +6,10 @@ import { extname, join, normalize } from "node:path";
 
 const TYPES = { ".html": "text/html; charset=utf-8", ".js": "text/javascript", ".mjs": "text/javascript", ".css": "text/css", ".wasm": "application/wasm" };
 
-export function serve(port, folders, log = () => {}) {
+/** `first(req, res)` may answer a request itself, and then returns true. */
+export function serve(port, folders, log = () => {}, first = () => false) {
   const server = createServer(async (req, res) => {
+    if (first(req, res)) return;
     try {
       const url = new URL(req.url, "http://localhost");
       let path = normalize(decodeURIComponent(url.pathname));
@@ -19,7 +20,7 @@ export function serve(port, folders, log = () => {}) {
       const file = join(dir, path.slice(prefix.length));
       const { size } = await stat(file);
       const headers = { "content-type": TYPES[extname(file)] ?? "application/octet-stream", "cache-control": "no-cache" };
-      const range = !url.pathname.startsWith("/plain/") && /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
+      const range = /^bytes=(\d+)-(\d*)$/.exec(req.headers.range ?? "");
       const start = range ? Number(range[1]) : 0;
       const end = Math.min(range && range[2] ? Number(range[2]) : size - 1, size - 1);
       if (range) headers["content-range"] = `bytes ${start}-${end}/${size}`;

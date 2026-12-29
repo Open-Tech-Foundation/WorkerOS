@@ -31,7 +31,7 @@ progress gates are in [SPEC.md](SPEC.md); supported system calls are in
 | `crates/workeros-cli` | Native runner for tests and debugging |
 | `crates/wsh-utils`, `crates/wsh-grep` | Coreutils and `grep` |
 | `packages/workeros` | JavaScript SDK |
-| `images` | Scripts that add Node and Python to a system |
+| `images` | Scripts for the built-in programs and the add-ons bash, Node and Python |
 | `examples/terminal` | bash in a browser tab |
 | `website` | Website |
 
@@ -58,11 +58,11 @@ tsr site           # the website, on http://localhost:5173/
 cargo run --release -p workeros-cli -- run ./hello one two
 
 # Make a small ARM64 system in ./root and open its shell (needs `tsr tools`)
-tests/guest/root.sh root
+images/files.sh root base bash
 cargo run --release -p workeros-cli -- run --root root /bin/bash
 
 # Add Node and Python (downloads the official builds)
-images/runtimes.sh root node python
+images/files.sh root node python
 cargo run --release -p workeros-cli -- run --root root /usr/local/bin/node
 ```
 

@@ -3,7 +3,7 @@
 # rust.sh CRATE PROGRAM OUTPUT. The result is kept in target/guest and reused until
 # its sources change.
 set -eu
-cd "$(dirname "$0")/../.."
+cd "$(dirname "$0")/.."
 src=crates/$1
 key=$(cat $src/Cargo.toml $src/Cargo.lock $src/src/*.rs | sha256sum | cut -c1-16)
 built=target/guest/$2-$key

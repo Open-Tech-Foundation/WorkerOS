@@ -268,7 +268,7 @@ One package, `@opentf/workeros`, with no framework dependency.
 import { boot } from "@opentf/workeros";
 
 const os = await boot({
-  image: "/images/node",          // self-hosted, loaded on demand
+  add: ["node"],                  // add-ons to the built-in shell and tools
   memory: "1GiB",
   persist: "my-project",          // omit for a throwaway sandbox
   network: { allow: ["registry.npmjs.org"] },
@@ -287,6 +287,10 @@ await os.restore(snap);
 await os.shutdown();
 ```
 
+- The package is the whole OS: kernel, emulator, dash, coreutils and grep. `boot()`
+  works without options.
+- `add` takes names of add-ons or URLs of images. `addOns` says where names are
+  found, for apps that host the files themselves.
 - Not there yet: `network` and `preview` (M5), `snapshot` and `restore` (M7).
 - Limits per sandbox and per process: memory, CPU time, processes, open files, disk.
 - `exited.reason` says why a process ended: exit, signal, timeout or memory.
@@ -304,11 +308,20 @@ await os.shutdown();
 
 ## 10. Images
 
-- `base`: shell and core tools. `node`, `python`, `go` and `dev` (Git, ripgrep) add to it.
-- Built by scripts from pinned upstream arm64 releases with recorded checksums.
-- `base` uses **our coreutils** (`crates/wsh-utils`, `crates/wsh-grep`), rebuilt
-  for ARM64, with dash as the shell. toybox only fills gaps such as `sed`,
-  `find`, `ps` and `tar`.
+- **`base`** ships inside the SDK package: dash as the shell, our coreutils
+  (`crates/wsh-utils`) and grep (`crates/wsh-grep`). toybox only fills gaps such as
+  `sed`, `find`, `ps` and `tar`. No GPL programs.
+- **Add-ons**, one image each: `bash`, `node`, `python`, later `git` and others. Each
+  works on its own and with the others, so each brings the same glibc.
+- Built by `images/` from pinned upstream arm64 releases with recorded checksums, and
+  shipped with their licences and where the source is. The programs are not changed.
+- An image is an index and compressed pieces of 256 KiB. Any static web server can
+  offer them; no range requests are needed. Only pieces that are used are loaded, and
+  the browser keeps them for later visits and for use without a network.
+- Contents are checked against their SHA-256 hashes. The index is trusted, so it must
+  come from a server the app trusts.
+- Not decided: where the project hosts add-ons. GitHub Pages allows use from other
+  sites; GitHub Releases does not.
 - Git is GPL-2.0: a separate program in an optional image, shipped with its
   licence and source offer. This does not affect the engine's licence.
 
@@ -320,7 +333,7 @@ crates/workeros-kernel    processes, memory, files, tty, sockets, syscalls
 crates/workeros-wasm      browser build: exports, worker entry, host rings
 crates/workeros-cli       native runner: workeros run <elf>, --strace
 packages/workeros         JS SDK, workers, service worker, OPFS
-images/                   image build scripts and pins
+images/                   scripts and pins for the base system and add-ons
 tests/                    guest programs and conformance suites
 examples/terminal         minimal demo page
 docs/                     syscalls.md, debugging.md
@@ -447,13 +460,14 @@ kernel and native runner together are a 315 KB wasm file, uncompressed.
 | 100 idle processes | No extra workers |
 
 M4, interpreter only, in Playwright's browsers on one development machine with a
-local server. The first start includes loading 58 MB for Node and 18 MB for Python,
-uncompressed; the second start does not.
+local server. The first start includes boot and loading 21.5 MB for Node and 6.4 MB
+for Python. The last column is a new system with the pieces in the browser's cache;
+Playwright's WebKit keeps no cache.
 
-| First start, then second | Chromium | WebKit | Firefox |
+| First start, again, new system | Chromium | WebKit | Firefox |
 |---|---|---|---|
-| `node -e 1` | 7.0 s, 3.2 s | 8.0 s, 1.9 s | 18.0 s, 10.0 s |
-| `python3 -c 1` | 2.4 s, 1.5 s | 1.3 s, 0.8 s | 5.9 s, 4.0 s |
+| `node -e 1` | 6.3 s, 2.1 s, 4.1 s | 5.8 s, 2.4 s, 4.8 s | 24.7 s, 13.8 s, 17.8 s |
+| `python3 -c 1` | 1.7 s, 1.0 s, 1.3 s | 1.9 s, 1.3 s, 3.1 s | 6.4 s, 4.3 s, 6.2 s |
 
 Playwright's Firefox runs our interpreter about six times slower than an installed
 Firefox does.

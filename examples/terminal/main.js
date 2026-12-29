@@ -12,7 +12,7 @@ fit.fit();
 
 try {
   const start = performance.now();
-  const os = await boot({ image: "/image", persist: "terminal-demo" });
+  const os = await boot({ add: ["/bash"], persist: "terminal-demo" });
   await os.fs.mkdir("/home");
   const shell = await os.terminal({
     command: "/bin/bash",

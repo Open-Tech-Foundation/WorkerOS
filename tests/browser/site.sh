@@ -4,7 +4,7 @@
 set -eu
 cd "$(dirname "$0")/../.."
 version=$(node -p "require('./tests/browser/node_modules/playwright-core/package.json').version")
-[ -e website/dist/os/image/index.bin ] || { echo "build the website first: tsr site-build" >&2; exit 1; }
+[ -e website/dist/os/base/index.bin ] || { echo "build the website first: tsr site-build" >&2; exit 1; }
 shots=${1:-$(mktemp -d)}
 mkdir -p "$shots"
 tar -chf - -C "$PWD/tests/browser" site.mjs server.mjs node_modules/playwright-core -C "$PWD/website" dist |

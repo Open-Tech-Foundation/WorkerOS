@@ -4,7 +4,7 @@
 // Made by tools/playground.sh. These files are served as they are: the SDK starts
 // its worker and finds its wasm file by relative URLs.
 const SDK = "/os/src/index.js";
-const IMAGE = "/os/image";
+const ADD = ["bash", "node", "python", "demo"];
 const NAME = "playground";
 const HOME = "/home";
 
@@ -99,7 +99,7 @@ export async function startSession(element, report, { fresh = false } = {}) {
 
 /** Start with saved files if possible: another tab may be using them. */
 async function open(boot, deleteSaved, fresh, onSaveError) {
-  const options = { image: IMAGE, memory: "512MiB", onSaveError };
+  const options = { add: ADD, memory: "512MiB", onSaveError };
   try {
     if (fresh) await deleteSaved(NAME);
     return { os: await boot({ ...options, persist: NAME }), saved: true };

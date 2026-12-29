@@ -19,7 +19,7 @@ const open = async (path) => {
   await page.goto(url + path);
   return page;
 };
-const see = (page, text) => page.waitForFunction((t) => document.querySelector(".xterm-rows")?.innerText.replaceAll("\u00a0", " ").includes(t), text, { timeout: 30_000 });
+const see = (page, text) => page.waitForFunction((t) => document.querySelector(".xterm-rows")?.innerText.replaceAll("\u00a0", " ").includes(t), text, { timeout: 90_000 });
 const status = (page, text) => page.waitForFunction((t) => document.querySelector(".pg-status")?.textContent.includes(t), text, { timeout: 30_000 });
 const step = async (what, f) => {
   const start = Date.now();
@@ -51,6 +51,10 @@ try {
     await page.getByRole("button", { name: /jobs/ }).click();
     await see(page, "\ndone\n");
     await shot(page, "playground");
+    await page.getByRole("button", { name: /^python3/ }).click();
+    await see(page, "\n1267650600228229401496703205376\n");
+    await page.getByRole("button", { name: /^node/ }).click();
+    await see(page, "\nv26.");
     const fits = await page.evaluate(() => document.documentElement.scrollHeight <= innerHeight && document.querySelector(".xterm-screen").getBoundingClientRect().bottom <= innerHeight);
     if (!fits) throw new Error("the terminal does not fit the window");
   });
