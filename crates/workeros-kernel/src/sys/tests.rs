@@ -439,6 +439,146 @@ fn fsync_waits_for_the_host() {
     assert_eq!(r.ok(82, &[fd]), 0, "later writes do not extend the wait");
 }
 
+/// Programs change their title by writing over their arguments as one block.
+#[test]
+fn arguments_follow_each_other_in_memory() {
+    let mut r = Rig::new(false);
+    let sp = r.t.cpu.s.sp;
+    assert_eq!(r.mem().read_u64(sp).unwrap(), 2);
+    let first = r.mem().read_u64(sp + 8).unwrap();
+    assert_eq!(r.mem().read_u64(sp + 16).unwrap(), first + 2);
+    assert_eq!(r.mem().read_u64(sp + 32).unwrap(), first + 6);
+    assert_eq!(r.get(first, 10), b"t\0arg\0A=1\0");
+}
+
+#[test]
+fn socket_pairs_carry_data_both_ways() {
+    let mut r = Rig::new(false);
+    let b = r.buf();
+    r.ok(199, &[1, 1, 0, b + 4000]);
+    let v = r.mem().read_u64(b + 4000).unwrap();
+    let (x, y) = (v & 0xffff_ffff, v >> 32);
+    r.waits(63, &[x, b, 9]);
+    r.put(b, b"ping");
+    assert_eq!(r.ok(64, &[x, b, 4]), 4);
+    assert_eq!(r.ok(207, &[y, b + 100, 2, 2]), 2, "MSG_PEEK leaves the data");
+    assert_eq!(r.ok(63, &[y, b + 100, 9]), 4);
+    assert_eq!(r.err(207, &[y, b, 9, 0x40]), Errno::Again);
+    r.ok(210, &[x, 1]);
+    assert_eq!(r.ok(63, &[y, b, 9]), 0, "end of file after shutdown");
+    assert_eq!(r.ok(64, &[y, b, 4]), 4, "the other direction still works");
+    r.ok(57, &[y]);
+    assert_eq!(r.ok(63, &[x, b, 9]), 4, "sent data survives its sender");
+    assert_eq!(r.err(206, &[x, b, 1, 0x4000]), Errno::Pipe);
+    assert_eq!(r.err(210, &[1, 0]), Errno::Notsock);
+}
+
+#[test]
+fn shared_file_mappings_agree_with_the_file() {
+    const RDWR_CREATE: u64 = 0x42;
+    let mut r = Rig::new(false);
+    let b = r.buf();
+    r.put(b, b"/tmp/f\0");
+    let fd = r.ok(56, &[-100i64 as u64, b, RDWR_CREATE, 0o600]);
+    r.ok(46, &[fd, 5000]);
+    let at = r.ok(222, &[0, 8192, 3, 1, fd, 0]);
+    let again = r.ok(222, &[0, 4096, 1, 1, fd, 0]);
+    r.put(at + 10, b"mapped");
+    assert_eq!(r.get(again + 10, 6), b"mapped");
+    r.ok(67, &[fd, b + 100, 6, 10]);
+    assert_eq!(r.get(b + 100, 6), b"mapped", "reads see the mapping");
+    r.put(b, b"file");
+    r.ok(68, &[fd, b, 4, 4998]);
+    assert_eq!(r.get(at + 4998, 4), b"file", "mappings see writes");
+    r.put(at + 4100, b"last");
+    r.ok(57, &[fd]);
+    r.ok(215, &[at, 8192]);
+    r.ok(215, &[again, 4096]);
+    let ino = r.s.vfs.resolve("/tmp/f").unwrap();
+    let mut data = vec![0; 9000];
+    assert_eq!(r.s.vfs.read_at(ino, 0, &mut data).unwrap(), 5002);
+    assert_eq!(&data[4100..4104], b"last", "written back at the end");
+}
+
+#[test]
+fn locks_exclude_other_owners() {
+    let mut r = Rig::new(false);
+    let b = r.buf();
+    r.put(b, b"/tmp/l\0");
+    let open = |r: &mut Rig| r.ok(56, &[-100i64 as u64, b, 0x42, 0o600]);
+    let (x, y) = (open(&mut r), open(&mut r));
+    r.ok(32, &[x, 2]);
+    assert_eq!(r.err(32, &[y, 1 | 4]), Errno::Again);
+    r.waits(32, &[y, 1]);
+    r.ok(57, &[x]);
+    r.ok(32, &[y, 2]);
+    // Record locks: type, whence, start, length.
+    let record = |kind: u16, start: u64, len: u64| {
+        let mut l = [0; 32];
+        l[..2].copy_from_slice(&kind.to_le_bytes());
+        l[8..16].copy_from_slice(&start.to_le_bytes());
+        l[16..24].copy_from_slice(&len.to_le_bytes());
+        l
+    };
+    let l = b + 200;
+    r.put(l, &record(1, 0, 100));
+    r.ok(25, &[y, 6, l]);
+    r.put(l, &record(2, 40, 10));
+    r.ok(25, &[y, 6, l]);
+    let owner = r.t.pid;
+    r.child(|r| {
+        r.put(l, &record(1, 40, 10));
+        r.ok(25, &[y, 6, l]);
+        r.put(l, &record(0, 45, 20));
+        r.ok(25, &[y, 5, l]);
+        assert_eq!(r.get(l, 28), [&[1, 0, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 0, 50, 0, 0, 0, 0, 0, 0, 0][..], &owner.to_le_bytes()].concat());
+        assert_eq!(r.err(25, &[y, 6, l]), Errno::Again);
+    });
+}
+
+#[test]
+fn watchers_and_timers_report() {
+    let mut r = Rig::new(false);
+    let b = r.buf();
+    let w = r.ok(26, &[0x800]);
+    r.put(b, b"/tmp\0");
+    assert_eq!(r.ok(27, &[w, b, 0xfff]), 1);
+    r.put(b, b"/tmp/new\0");
+    let fd = r.ok(56, &[-100i64 as u64, b, 0x41, 0o600]);
+    r.ok(64, &[fd, b, 4]);
+    r.ok(57, &[fd]);
+    r.ok(35, &[-100i64 as u64, b, 0]);
+    r.s.report_changes();
+    let n = r.ok(63, &[w, b, 4096]);
+    let data = r.get(b, n as usize);
+    let masks: Vec<u32> = data.chunks(32).map(|e| u32::from_le_bytes(e[4..8].try_into().unwrap())).collect();
+    assert_eq!(masks, [0x100, 0x200], "a file that is gone has no name left to report");
+    assert_eq!(&data[16..20], b"new\0");
+    assert_eq!(r.err(63, &[w, b, 4096]), Errno::Again);
+
+    let t = r.ok(85, &[1, 0x800]);
+    r.put(b, &[0u64, 10, 0, 100].map(u64::to_le_bytes).concat());
+    r.ok(86, &[t, 0, b, 0]);
+    assert_eq!(r.err(63, &[t, b, 8]), Errno::Again);
+    let due = r.s.next_timer().unwrap();
+    r.s.fire_timers(due + 25);
+    r.ok(63, &[t, b, 8]);
+    assert_eq!(r.mem().read_u64(b).unwrap(), 3);
+}
+
+#[test]
+fn proc_describes_the_process() {
+    let mut r = Rig::new(false);
+    let b = r.buf();
+    r.put(b, b"/proc/self/maps\0");
+    let fd = r.ok(56, &[-100i64 as u64, b, 0, 0]);
+    let n = r.ok(63, &[fd, b, 4000]);
+    let text = String::from_utf8(r.get(b, n as usize)).unwrap();
+    assert!(text.starts_with("400000-401000 r-xp ") && text.contains("[stack]"), "{text}");
+    r.put(b, b"/proc/self/nothing\0");
+    assert_eq!(r.err(56, &[-100i64 as u64, b, 0, 0]), Errno::Noent);
+}
+
 /// SPEC.md §6.1: the documented list and the code must agree.
 #[test]
 fn documentation_lists_exactly_these_calls() {

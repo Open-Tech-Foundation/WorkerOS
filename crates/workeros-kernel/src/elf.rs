@@ -1,7 +1,8 @@
 //! ELF64 AArch64 program files.
 
 use crate::errno::{Errno, SysResult};
-use crate::mm::{page_up, MapKind, Memory, Prot, PAGE};
+use crate::mm::{page_up, MapKind, MappedFile, Memory, Prot, PAGE};
+use std::rc::Rc;
 
 /// Where position-independent programs are loaded.
 pub const PIE_BASE: u64 = 0xaaaa_0000_0000;
@@ -68,9 +69,20 @@ const PT_LOAD: u32 = 1;
 const PT_INTERP: u32 = 3;
 const PHENT: u64 = 56;
 
-/// Load a program file. Position-independent files go at `pie_base`.
-pub fn load(file: &[u8], mem: &mut Memory, pie_base: u64) -> Result<Loaded, LoadError> {
+/// Reads part of a file: position and length. Gives less at the end of the file.
+pub type Read<'a> = dyn FnMut(u64, u64) -> Result<Vec<u8>, LoadError> + 'a;
+
+/// Load a program file. Position-independent files go at `pie_base`. Parts that
+/// are not writable stay in `mapped`, if given, and are read when first used.
+pub fn load(
+    read: &mut Read,
+    mapped: Option<&Rc<MappedFile>>,
+    mem: &mut Memory,
+    pie_base: u64,
+) -> Result<Loaded, LoadError> {
     let bad = LoadError::Malformed;
+    let head = read(0, 64)?;
+    let file = &head[..];
     if file.get(..4) != Some(b"\x7fELF") {
         return Err(LoadError::NotElf);
     }
@@ -89,10 +101,10 @@ pub fn load(file: &[u8], mem: &mut Memory, pie_base: u64) -> Result<Loaded, Load
     }
     let phnum = num::<2>(file, 56).ok_or(bad("header"))?;
 
+    let table = read(phoff, phnum * PHENT)?;
     let mut headers = Vec::new();
     for i in 0..phnum {
-        let at = phoff.checked_add(i * PHENT).ok_or(bad("program headers"))?;
-        let h = slice(file, at, PHENT).ok_or(bad("program headers"))?;
+        let h = slice(&table, i * PHENT, PHENT).ok_or(bad("program headers"))?;
         let q = |o| num::<8>(h, o).unwrap_or(0);
         headers.push(Header {
             kind: q(0) as u32,
@@ -105,15 +117,14 @@ pub fn load(file: &[u8], mem: &mut Memory, pie_base: u64) -> Result<Loaded, Load
     }
     let interp = match headers.iter().find(|h| h.kind == PT_INTERP) {
         Some(h) => {
-            let p = slice(file, h.offset, h.filesz).ok_or(bad("interpreter"))?;
-            Some(String::from_utf8_lossy(p).trim_end_matches('\0').to_string())
+            let p = read(h.offset, h.filesz.min(4096))?;
+            Some(String::from_utf8_lossy(&p).trim_end_matches('\0').to_string())
         }
         None => None,
     };
 
     let (mut end, mut phdr) = (0, 0);
     for h in headers.iter().filter(|h| h.kind == PT_LOAD && h.memsz != 0) {
-        let data = slice(file, h.offset, h.filesz).ok_or(bad("segment outside the file"))?;
         if h.filesz > h.memsz {
             return Err(bad("segment sizes"));
         }
@@ -125,13 +136,27 @@ pub fn load(file: &[u8], mem: &mut Memory, pie_base: u64) -> Result<Loaded, Load
         if !mem.space.is_free(first, last - first) {
             return Err(bad("segments overlap"));
         }
-        let put = |mem: &mut Memory| -> SysResult<()> {
-            mem.map(first, last - first, prot, MapKind::File)?;
-            mem.initialize(at, data)
-        };
-        put(mem).map_err(LoadError::Memory)?;
+        let lazy = !prot.allows(Prot::WRITE) && h.filesz == h.memsz && h.offset % PAGE == at % PAGE;
+        match mapped {
+            Some(f) if lazy => {
+                let kind = MapKind::File(f.clone(), h.offset & !(PAGE - 1));
+                mem.map(first, last - first, prot, kind).map_err(LoadError::Memory)?;
+            }
+            _ => {
+                let data = read(h.offset, h.filesz)?;
+                if data.len() as u64 != h.filesz {
+                    return Err(bad("segment outside the file"));
+                }
+                let put = |mem: &mut Memory| -> SysResult<()> {
+                    mem.map(first, last - first, prot, MapKind::Private)?;
+                    mem.set_dirty(first);
+                    mem.initialize(at, &data)
+                };
+                put(mem).map_err(LoadError::Memory)?;
+            }
+        }
         end = end.max(last);
-        if (h.offset..h.offset + h.filesz).contains(&phoff) {
+        if (h.offset..h.offset.saturating_add(h.filesz)).contains(&phoff) {
             phdr = at + (phoff - h.offset);
         }
     }
@@ -163,6 +188,14 @@ pub(crate) mod tests {
         }
         code.iter().for_each(|i| f.extend_from_slice(&i.to_le_bytes()));
         f
+    }
+
+    fn load(file: &[u8], mem: &mut Memory, base: u64) -> Result<Loaded, LoadError> {
+        let mut read = |at: u64, len: u64| {
+            let from = file.len().min(at as usize);
+            Ok(file[from..file.len().min(at.saturating_add(len) as usize)].to_vec())
+        };
+        super::load(&mut read, None, mem, base)
     }
 
     fn try_load(file: &[u8]) -> Result<Loaded, LoadError> {

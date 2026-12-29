@@ -178,7 +178,9 @@ the design with several vCPUs.
   passed a safe point.
 - `fork` copies page tables and marks pages copy-on-write.
 - Large reservations (V8, Go) cost nothing until touched.
-- File mappings: private first; shared writable mappings from M4.
+- Private file mappings are read when first touched. Those pages are cached by
+  content and shared by all processes. `MAP_SHARED` file mappings, `read` and
+  `write` always see the same data.
 - Browser limits: 4 GiB maximum, and wasm memory never shrinks. Default budget
   1 GiB, set at boot. One budget
   covers all programs. A program that touches new memory when none is left is
@@ -397,10 +399,14 @@ Each milestone ends with a check that must pass before the next one starts.
 - *Done when:* wsh gives the same results as dash on a shared set of scripts,
   and works interactively on a terminal.
 
-**M4 · Runtimes**
+**M4 · Runtimes** (done, except passing descriptors)
 - Dynamic linking, stage C syscalls, code invalidation under real V8 load.
+- Programs and libraries are read page by page when used, and shared between
+  processes.
 - *Done when:* upstream Node and Python run scripts, files, child processes and
   threads. Node is tested both normally and with `--jitless`.
+- Moved to M5: named Unix sockets and passing descriptors over them. Python's
+  `multiprocessing` needs them unless it is told to use `fork`.
 
 **M5 · Network and previews**
 - Loopback, DNS, gateway, policy, previews, WebSocket bridge, optional relay.
@@ -425,7 +431,7 @@ Each milestone ends with a check that must pass before the next one starts.
 
 ## 14. Targets
 
-These are goals, not measurements. M4 measures them with real runtimes.
+These are goals. The M4 measurements are below.
 
 M1 baseline, interpreter only, on one development machine: about 70–100 million
 guest instructions per second natively and 40–70 million as wasm in Node. The CPU,
@@ -439,6 +445,18 @@ kernel and native runner together are a 315 KB wasm file, uncompressed.
 | `node -e "1"`, phase 1 / phase 2 | ≤ 10 s / ≤ 2 s |
 | `python3 -c "1"`, phase 1 / phase 2 | ≤ 3 s / ≤ 1 s |
 | 100 idle processes | No extra workers |
+
+M4, interpreter only, in Playwright's browsers on one development machine with a
+local server. The first start includes loading 58 MB for Node and 18 MB for Python,
+uncompressed; the second start does not.
+
+| First start, then second | Chromium | WebKit | Firefox |
+|---|---|---|---|
+| `node -e 1` | 7.0 s, 3.2 s | 8.0 s, 1.9 s | 18.0 s, 10.0 s |
+| `python3 -c 1` | 2.4 s, 1.5 s | 1.3 s, 0.8 s | 5.9 s, 4.0 s |
+
+Playwright's Firefox runs our interpreter about six times slower than an installed
+Firefox does.
 
 ## 15. Testing
 

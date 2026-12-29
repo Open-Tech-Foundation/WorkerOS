@@ -60,6 +60,8 @@ try {
     await status(page, "Added /home/hello world.sh");
     await page.keyboard.type("clear 2>/dev/null; ./hello*\n");
     await see(page, "added 42");
+    await page.keyboard.type("uname -m | grep -c arch\n");
+    await see(page, "\n1\n");
   });
   await step("playground: leave, come back, reload", async () => {
     await page.getByRole("link", { name: "Docs" }).first().click();

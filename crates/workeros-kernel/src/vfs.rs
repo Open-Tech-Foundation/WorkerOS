@@ -29,7 +29,7 @@ use mount::MountTable;
 /// size (the last may be shorter); each chunk is stored once by its SHA-256.
 /// 64 KiB keeps most source files to a single chunk while giving large-file
 /// edits sub-file delta granularity.
-const CHUNK_SIZE: usize = 64 * 1024;
+pub(crate) const CHUNK_SIZE: usize = 64 * 1024;
 
 /// A refcounted, deduplicating store of content-addressed data chunks.
 ///
@@ -232,13 +232,28 @@ pub enum FileType {
     Symlink,
 }
 
-/// A filesystem change, in the two flavors Node's `fs.watch` distinguishes:
-/// `Rename` for a path appearing/disappearing/moving (create/unlink/mkdir/rmdir/
-/// rename/symlink) and `Change` for content mutation of an existing file (write).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum FsEventKind {
-    Rename,
-    Change,
+/// A change, with the numbers inotify uses.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FsEvent {
+    pub mask: u32,
+    /// What it happened to.
+    pub ino: Ino,
+    /// The directory and name, for changes to a directory's entries.
+    pub entry: Option<(Ino, String)>,
+    /// Links the two halves of a move.
+    pub cookie: u32,
+    pub is_dir: bool,
+}
+pub mod change {
+    pub const MODIFY: u32 = 2;
+    pub const ATTRIB: u32 = 4;
+    pub const CLOSE_WRITE: u32 = 8;
+    pub const MOVED_FROM: u32 = 0x40;
+    pub const MOVED_TO: u32 = 0x80;
+    pub const CREATE: u32 = 0x100;
+    pub const DELETE: u32 = 0x200;
+    pub const DELETE_SELF: u32 = 0x400;
+    pub const MOVE_SELF: u32 = 0x800;
 }
 
 /// Metadata for an inode.
@@ -264,17 +279,6 @@ pub trait Vfs {
     /// Set the wall clock (ms since epoch) the VFS stamps into inode times. The
     /// kernel is clock-less; the host supplies time before mutations.
     fn set_time(&mut self, now_ms: u64);
-    /// Whether any watcher is registered — mutation sites only record change
-    /// events when this is true, so an unwatched OS pays nothing (`fs.watch`).
-    fn watching(&self) -> bool;
-    /// Enable/disable change-event recording (the kernel flips this with the
-    /// live watch count).
-    fn set_watching(&mut self, on: bool);
-    /// Record a filesystem change at `path` (no-op unless [`watching`](Self::watching)).
-    /// Consecutive duplicate events are coalesced.
-    fn note_event(&mut self, path: &str, kind: FsEventKind);
-    /// Drain the pending change events (the kernel matches them to watchers).
-    fn drain_events(&mut self) -> Vec<(String, FsEventKind)>;
     /// Look up the inode at an absolute normalized path, following symlinks.
     fn resolve(&self, path: &str) -> SysResult<Ino>;
     /// Metadata for an existing path, following a final symlink (`stat`).
@@ -376,11 +380,11 @@ pub struct MemVfs {
     auto: VecDeque<(u64, Snapshot)>,
     /// Monotonic id stamped onto each auto-snapshot (its `auto:<seq>` name).
     snap_seq: u64,
-    /// Pending filesystem change events (drained by the kernel's watch layer).
-    /// Only populated while `watching` (a live `fs.watch` exists).
-    events: Vec<(String, FsEventKind)>,
-    /// Whether any watcher is registered — gates change-event recording.
-    watching: bool,
+    /// Changes since they were last taken, while `watched`.
+    pub events: Vec<FsEvent>,
+    /// Record changes, because a program watches files.
+    pub watched: bool,
+    moves: u32,
 }
 
 impl Default for MemVfs {
@@ -415,7 +419,8 @@ impl MemVfs {
             auto: VecDeque::new(),
             snap_seq: 0,
             events: Vec::new(),
-            watching: false,
+            watched: false,
+            moves: 0,
         }
     }
 
@@ -660,6 +665,7 @@ impl MemVfs {
             }
             self.used_bytes = self.used_bytes.saturating_sub(size);
         }
+        self.changed(change::DELETE_SELF, ino);
         self.inode_count = self.inode_count.saturating_sub(1);
         self.slots[ino] = None;
         self.free.push(ino);
@@ -939,6 +945,39 @@ impl MemVfs {
         }
     }
 
+    /// Record a change to a file or directory.
+    pub fn changed(&mut self, mask: u32, ino: Ino) {
+        self.note(mask, ino, None, 0);
+    }
+    fn note(&mut self, mask: u32, ino: Ino, entry: Option<(Ino, &str)>, cookie: u32) {
+        if self.watched {
+            let is_dir = self.get(ino).is_ok_and(Inode::is_dir);
+            let entry = entry.map(|(dir, name)| (dir, name.to_string()));
+            let e = FsEvent { mask, ino, entry, cookie, is_dir };
+            if self.events.last() != Some(&e) {
+                self.events.push(e);
+            }
+        }
+    }
+
+    /// Open a file once more, by its number.
+    pub fn hold(&mut self, ino: Ino) -> SysResult<()> {
+        self.get_mut(ino)?.open_count += 1;
+        Ok(())
+    }
+
+    /// The chunk behind a position in a file: its name, and its data if loaded.
+    /// `None` past the end of the file.
+    pub fn chunk_at(&self, ino: Ino, offset: u64) -> Option<(Hash, Option<&[u8]>)> {
+        match &self.get(ino).ok()?.kind {
+            Kind::File { chunks, size } if offset < *size => {
+                let h = chunks.get(offset as usize / CHUNK_SIZE)?;
+                Some((*h, self.store.get(h)))
+            }
+            _ => None,
+        }
+    }
+
     /// Set a file's length, cutting it or extending it with zeros.
     pub fn truncate(&mut self, ino: Ino, size: u64) -> SysResult<()> {
         self.splice(ino, size, &[], size)
@@ -948,6 +987,7 @@ impl MemVfs {
     pub fn set_mode(&mut self, ino: Ino, mode: u32) -> SysResult<()> {
         self.get_mut(ino)?.mode = mode & 0o7777;
         self.touch_ctime(ino);
+        self.changed(change::ATTRIB, ino);
         self.bump();
         Ok(())
     }
@@ -956,6 +996,7 @@ impl MemVfs {
     pub fn set_mtime(&mut self, ino: Ino, mtime: u64) -> SysResult<()> {
         self.touch_ctime(ino);
         self.get_mut(ino)?.mtime = mtime;
+        self.changed(change::ATTRIB, ino);
         self.bump();
         Ok(())
     }
@@ -999,6 +1040,7 @@ impl MemVfs {
         }
         self.used_bytes = self.used_bytes + new - old;
         self.touch_mtime(ino);
+        self.changed(change::MODIFY, ino);
         self.bump();
         Ok(())
     }
@@ -1369,39 +1411,6 @@ fn parse_manifest_chunks(bytes: &[u8]) -> SysResult<Vec<Hash>> {
 }
 
 impl Vfs for MemVfs {
-    fn watching(&self) -> bool {
-        self.watching
-    }
-
-    fn set_watching(&mut self, on: bool) {
-        self.watching = on;
-        if !on {
-            self.events.clear();
-        }
-    }
-
-    fn note_event(&mut self, path: &str, kind: FsEventKind) {
-        if !self.watching {
-            return;
-        }
-        // Coalesce an immediately-repeated identical event (e.g. a truncating
-        // open followed by the write it implies both report a change).
-        if let Some((last_path, last_kind)) = self.events.last() {
-            if last_path == path && *last_kind == kind {
-                return;
-            }
-        }
-        // Bound the buffer defensively; a watcher that never drains can't OOM us.
-        if self.events.len() >= 8192 {
-            self.events.remove(0);
-        }
-        self.events.push((path.to_string(), kind));
-    }
-
-    fn drain_events(&mut self) -> Vec<(String, FsEventKind)> {
-        std::mem::take(&mut self.events)
-    }
-
     fn set_time(&mut self, now_ms: u64) {
         self.now = now_ms;
     }
@@ -1428,6 +1437,7 @@ impl Vfs for MemVfs {
         }
         let now = self.now;
         let ino = self.alloc(Inode::new_symlink(target.to_string(), now))?;
+        self.note(change::CREATE, ino, Some((parent_ino, name)), 0);
         if let Kind::Dir { entries } = &mut self.get_mut(parent_ino)?.kind {
             entries.insert(name.to_string(), ino);
         }
@@ -1466,6 +1476,7 @@ impl Vfs for MemVfs {
         let inode = self.get_mut(ino)?;
         inode.nlink += 1;
         inode.ctime = now; // link count is a metadata change
+        self.note(change::CREATE, ino, Some((parent_ino, name)), 0);
         self.touch_mtime(parent_ino);
         self.bump();
         Ok(())
@@ -1484,6 +1495,7 @@ impl Vfs for MemVfs {
         }
         let now = self.now;
         let ino = self.alloc(Inode::new_dir(now))?;
+        self.note(change::CREATE, ino, Some((parent_ino, name)), 0);
         match &mut self.get_mut(parent_ino)?.kind {
             Kind::Dir { entries } => {
                 entries.insert(name.to_string(), ino);
@@ -1526,6 +1538,7 @@ impl Vfs for MemVfs {
             entries.remove(name);
         }
         self.touch_ctime(child);
+        self.note(change::DELETE, child, Some((parent_ino, name)), 0);
         self.unlink_ino(child)?;
         self.touch_mtime(parent_ino);
         self.bump();
@@ -1549,6 +1562,7 @@ impl Vfs for MemVfs {
         if let Kind::Dir { entries } = &mut self.get_mut(parent_ino)?.kind {
             entries.remove(name);
         }
+        self.note(change::DELETE, child, Some((parent_ino, name)), 0);
         self.unlink_ino(child)?;
         self.touch_mtime(parent_ino);
         self.bump();
@@ -1599,6 +1613,10 @@ impl Vfs for MemVfs {
         self.touch_mtime(from_parent);
         self.touch_mtime(to_parent);
         self.touch_ctime(child);
+        self.moves += 1;
+        self.note(change::MOVED_FROM, child, Some((from_parent, from_name)), self.moves);
+        self.note(change::MOVED_TO, child, Some((to_parent, to_name)), self.moves);
+        self.changed(change::MOVE_SELF, child);
         self.bump();
         Ok(())
     }
@@ -1608,6 +1626,7 @@ impl Vfs for MemVfs {
         // is stored. Bump ctime — changing timestamps is itself a metadata change.
         let ino = self.resolve_ino(path)?;
         let now = self.now;
+        self.changed(change::ATTRIB, ino);
         let inode = self.get_mut(ino)?;
         inode.mtime = mtime_ms;
         inode.ctime = now;
@@ -1633,6 +1652,7 @@ impl Vfs for MemVfs {
                     entries.insert(name.to_string(), ino);
                 }
                 self.touch_mtime(parent_ino);
+                self.note(change::CREATE, ino, Some((parent_ino, name)), 0);
                 changed = true;
                 ino
             }
@@ -1665,6 +1685,7 @@ impl Vfs for MemVfs {
         self.used_bytes = self.used_bytes.saturating_sub(freed);
         if freed > 0 {
             self.touch_mtime(ino);
+            self.changed(change::MODIFY, ino);
         }
         if changed || freed > 0 {
             self.bump();

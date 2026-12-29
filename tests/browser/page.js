@@ -258,4 +258,42 @@ globalThis.tests = {
     return `boot ${Math.round(t1 - t0)} ms, first shell ${Math.round(t2 - t1)} ms, 157 million instructions in ${Math.round(t3 - t2)} ms (${Math.round(157e3 / (t3 - t2))} million/s)`;
   },
 };
+
+/** Tests of `/?runtimes`: the official builds of Node and Python. */
+const runtimes = {
+  async "node and python, compared with Linux"() {
+    const input = await file("/guest/input.txt");
+    const run = async (name, program, ...args) => {
+      // Each in a worker of its own, to use several cores.
+      const os = await boot({ image: "/image" });
+      const time = await compare(os, name, program, args, { cwd: "/t", input });
+      await os.shutdown();
+      return time;
+    };
+    const times = await Promise.all([
+      ...["files.js", "processes.js", "engine.js", "modules.mjs"].map((t) => run(t, "node", t)),
+      run("files.js-jitless", "node", "--jitless", "files.js"),
+      run("all.py", "python3", "all.py"),
+    ]);
+    return times.join(", ");
+  },
+  async "first start of node"() {
+    return firstStart("node", ["-e", "1"]);
+  },
+  async "first start of python"() {
+    return firstStart("python3", ["-c", "1"]);
+  },
+};
+async function firstStart(program, args) {
+  const os = await boot({ image: "/image" });
+  const times = [];
+  for (let i = 0; i < 2; i++) {
+    const start = performance.now();
+    equal((await os.exec(program, args)).code, 0, program);
+    times.push(Math.round(performance.now() - start));
+  }
+  await os.shutdown();
+  return `${times[0]} ms, then ${times[1]} ms`;
+}
+if (location.search === "?runtimes") globalThis.tests = runtimes;
 globalThis.ready = true;

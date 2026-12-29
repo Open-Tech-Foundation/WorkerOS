@@ -1,5 +1,5 @@
-//! Open files of every kind: regular files, pipes, terminals, devices, event
-//! counters and epoll sets.
+//! Open files of every kind: regular files, pipes, sockets, terminals, devices,
+//! event counters, timers, file watchers and epoll sets.
 //!
 //! An [`OpenFile`] is what Linux calls an open file description. `dup` and `fork`
 //! share it, so they also share its position and flags.
@@ -39,8 +39,11 @@ pub enum Chan {
     /// Input from the host.
     Input,
     Pipe(u32),
+    /// An event counter, a timer or a file watcher.
     Event(u32),
     Tty(u32),
+    /// A file lock was released.
+    Lock,
     /// A child of this process changed state.
     Child(u32),
     /// File contents were loaded, or files were saved.
@@ -68,6 +71,55 @@ pub struct Counter {
     pub id: u32,
     pub value: Cell<u64>,
     pub semaphore: bool,
+    pub changes: Cell<u64>,
+}
+
+/// One end of a socket pair: a pipe in each direction.
+#[derive(Debug)]
+pub struct Socket {
+    pub rx: Rc<Pipe>,
+    pub tx: Rc<Pipe>,
+    /// `shutdown` ended this direction.
+    pub no_read: Cell<bool>,
+    pub no_write: Cell<bool>,
+}
+impl Socket {
+    pub fn stop_reading(&self) {
+        if !self.no_read.replace(true) {
+            self.rx.readers.set(self.rx.readers.get() - 1);
+            self.rx.changes.set(self.rx.changes.get() + 1);
+        }
+    }
+    pub fn stop_writing(&self) {
+        if !self.no_write.replace(true) {
+            self.tx.writers.set(self.tx.writers.get() - 1);
+            self.tx.changes.set(self.tx.changes.get() + 1);
+        }
+    }
+}
+
+#[derive(Debug, Default)]
+pub struct Timer {
+    pub id: u32,
+    /// Its absolute times are on the wall clock.
+    pub realtime: bool,
+    /// When it is due next, on the monotonic clock.
+    pub next: Cell<Option<u64>>,
+    /// Zero for a timer that runs once.
+    pub interval: Cell<u64>,
+    /// Times it was due since it was last read.
+    pub count: Cell<u64>,
+    pub changes: Cell<u64>,
+}
+
+/// Watches files: what `inotify_init1` gives.
+#[derive(Debug, Default)]
+pub struct Watcher {
+    pub id: u32,
+    pub queue: RefCell<VecDeque<Vec<u8>>>,
+    /// The file or directory and the wanted events of each watch.
+    pub watches: RefCell<BTreeMap<i32, (Ino, u32)>>,
+    pub last: Cell<i32>,
     pub changes: Cell<u64>,
 }
 
@@ -117,6 +169,11 @@ pub enum Kind {
     Dir(Ino, RefCell<Option<Vec<Entry>>>),
     PipeRead(Rc<Pipe>),
     PipeWrite(Rc<Pipe>),
+    Socket(Socket),
+    Timer(Rc<Timer>),
+    Watcher(Rc<Watcher>),
+    /// Text made by the kernel when it was opened: files in `/proc`.
+    Text(Vec<u8>),
     Event(Counter),
     Epoll(RefCell<BTreeMap<i32, Interest>>),
     Terminal(Rc<Terminal>),
@@ -141,6 +198,10 @@ impl OpenFile {
         match &kind {
             Kind::PipeRead(p) => p.readers.set(p.readers.get() + 1),
             Kind::PipeWrite(p) => p.writers.set(p.writers.get() + 1),
+            Kind::Socket(s) => {
+                s.rx.readers.set(s.rx.readers.get() + 1);
+                s.tx.writers.set(s.tx.writers.get() + 1);
+            }
             Kind::Terminal(t) => {
                 t.slaves.set(t.slaves.get() + 1);
                 t.used.set(true);
@@ -170,6 +231,17 @@ impl OpenFile {
             Kind::PipeWrite(p) => {
                 when(PIPE_CAPACITY - p.data.borrow().len() >= PIPE_BUF, POLLOUT) | when(p.readers.get() == 0, POLLERR)
             }
+            Kind::Socket(s) => {
+                let ended = s.no_read.get() || s.rx.writers.get() == 0;
+                let refused = s.no_write.get() || s.tx.readers.get() == 0;
+                let room = PIPE_CAPACITY - s.tx.data.borrow().len() >= PIPE_BUF;
+                when(ended || !s.rx.data.borrow().is_empty(), POLLIN)
+                    | when(ended, POLLRDHUP)
+                    | when(refused || room, POLLOUT)
+                    | when(ended && refused, POLLHUP)
+            }
+            Kind::Timer(t) => when(t.count.get() > 0, POLLIN),
+            Kind::Watcher(w) => when(!w.queue.borrow().is_empty(), POLLIN),
             Kind::Event(c) => when(c.value.get() > 0, POLLIN) | when(c.value.get() < u64::MAX - 1, POLLOUT),
             Kind::Epoll(set) => {
                 when(set.borrow().values().any(|i| !i.spent && i.current(host_input) != 0), POLLIN)
@@ -190,6 +262,9 @@ impl OpenFile {
     pub fn changes(&self) -> u64 {
         match &self.kind {
             Kind::PipeRead(p) | Kind::PipeWrite(p) => p.changes.get(),
+            Kind::Socket(s) => s.rx.changes.get() + s.tx.changes.get(),
+            Kind::Timer(t) => t.changes.get(),
+            Kind::Watcher(w) => w.changes.get(),
             Kind::Event(c) => c.changes.get(),
             Kind::Terminal(t) | Kind::Master(t) => t.changes.get(),
             _ => 0,
@@ -201,6 +276,9 @@ impl OpenFile {
         match &self.kind {
             Kind::HostInput => out.push(Chan::Input),
             Kind::PipeRead(p) | Kind::PipeWrite(p) => out.push(Chan::Pipe(p.id)),
+            Kind::Socket(s) => out.extend([Chan::Pipe(s.rx.id), Chan::Pipe(s.tx.id)]),
+            Kind::Timer(t) => out.push(Chan::Event(t.id)),
+            Kind::Watcher(w) => out.push(Chan::Event(w.id)),
             Kind::Event(c) => out.push(Chan::Event(c.id)),
             Kind::Terminal(t) | Kind::Master(t) => out.push(Chan::Tty(t.id)),
             Kind::Epoll(set) => {
@@ -232,6 +310,10 @@ impl Files {
         // Descriptors are 32-bit; the upper half of the register is ignored.
         let i = usize::try_from(fd as i32).map_err(|_| Errno::Badf)?;
         self.slots.get(i).and_then(Option::as_ref).ok_or(Errno::Badf)
+    }
+    /// One more than the highest descriptor ever used.
+    pub fn count(&self) -> usize {
+        self.slots.len()
     }
     pub fn cloexec(&self, fd: u64) -> SysResult<bool> {
         self.slot(fd).map(|s| s.1)

@@ -15,12 +15,15 @@ pub mod hash;
 pub mod host;
 pub mod hosted;
 pub mod limits;
+mod locks;
+mod mapped;
 pub mod mm;
 pub mod signal;
 mod sys;
 pub mod system;
 pub mod tty;
 pub mod vfs;
+mod watch;
 
 pub use host::{Host, Input, Stream};
 pub use sys::SYSCALLS;

@@ -390,6 +390,7 @@ pub extern "C" fn wos_set_base() {
 #[no_mangle]
 pub extern "C" fn wos_layer() -> i32 {
     answer(|e, _| {
+        e.s.write_back_all();
         let (layer, chunks) = e.s.vfs.layer(&e.base);
         e.chunks = chunks.into_iter().collect();
         Ok(layer)

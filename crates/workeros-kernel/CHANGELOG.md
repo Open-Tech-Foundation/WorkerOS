@@ -16,11 +16,19 @@ a release yet, so everything lives under **Unreleased**.
   `epoll`, `eventfd`, pseudoterminals and job control.
 - **Hosted programs** (`SPEC.md` M3): `System::spawn` runs programs side by side,
   each with its own pipes or terminal for the embedding app.
+- **Runtimes** (`SPEC.md` M4): official Node and Python builds run. New calls: file
+  locks, `inotify`, `timerfd`, `setitimer`, Unix socket pairs, `mremap`, `msync`,
+  shared writable file mappings, `memfd_create`, `sendfile`, `copy_file_range`,
+  `prctl` names and others, and the files in `/proc` that programs read.
+- Programs, libraries and private file mappings are read when first touched, and all
+  processes share those pages.
 - File trees as layers over an image, contents loaded on first use, and `fsync` that
   waits until the host has saved.
 - Files have permission bits. Snapshots keep them (manifest version 2).
 
 ### Changed
+- Arguments and environment are laid out in memory as on Linux, so programs can
+  change their title.
 - `MemVfs::metadata_of` is public, so `fstat` works on deleted but open files.
 - **Reset for the ARM64 design (`SPEC.md`).** `Kernel::spawn` now returns the pid
   and no longer resolves a program; the ELF loader does that from M1.
@@ -30,6 +38,7 @@ a release yet, so everything lives under **Unreleased**.
 - Writing to a file rebuilds only the chunks that change.
 
 ### Removed
+- The unused change events for `fs.watch` of the first design.
 - The `shell`, `resolver`, `ringbuf` and `caps` modules, and the boot handshake.
 - The old `Kernel` type with its `process`, `net` and `syscall` modules, replaced by
   `System`. Ports return with sockets in M5.

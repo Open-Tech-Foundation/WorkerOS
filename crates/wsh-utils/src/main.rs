@@ -64,6 +64,7 @@ fn run(name: &str, args: impl Iterator<Item = OsString> + 'static) -> Option<i32
         "tr" => uu_tr,
         "true" => uu_true,
         "truncate" => uu_truncate,
+        "uname" => uu_uname,
         "unexpand" => uu_unexpand,
         "uniq" => uu_uniq,
         "wc" => uu_wc,

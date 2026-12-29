@@ -55,6 +55,7 @@ pub(super) fn clone(c: &mut Ctx, a: &Args) -> Ret {
     t.cpu.executed = 0;
     t.cpu.s.x[0] = 0;
     t.mask = c.t.mask;
+    t.name = c.t.name.clone();
     if stack != 0 {
         t.cpu.s.sp = stack;
     }
@@ -154,7 +155,7 @@ pub(super) fn execve(c: &mut Ctx, a: &Args) -> Ret {
     let closed = p.files.drain(true);
     c.s.become_image(&mut p, c.t, image);
     c.s.procs.insert(pid, p);
-    closed.into_iter().for_each(|f| c.s.release_file(f));
+    closed.into_iter().for_each(|f| c.s.close_for(pid, f));
     c.s.wake(Chan::Vfork(pid));
     Err(Stop::Resume)
 }
@@ -407,6 +408,88 @@ pub(super) fn prlimit64(c: &mut Ctx, a: &Args) -> Ret {
     Ok(0)
 }
 
+pub(super) fn prctl(c: &mut Ctx, a: &Args) -> Ret {
+    match a[0] as u32 {
+        15 => {
+            let mut name = Vec::new();
+            while name.len() < 15 {
+                match c.mem().read_bytes(a[1] + name.len() as u64, 1)?[0] {
+                    0 => break,
+                    b => name.push(b),
+                }
+            }
+            c.t.name = name;
+        }
+        16 => {
+            let mut b = c.t.name.clone();
+            b.resize(16, 0);
+            c.mem().write_bytes(a[1], &b)?;
+        }
+        _ => return Err(Errno::Inval.into()),
+    }
+    Ok(0)
+}
+
+/// The one user has no privileges.
+pub(super) fn capget(c: &mut Ctx, a: &Args) -> Ret {
+    const VERSION_3: u32 = 0x2008_0522;
+    let words = match c.mem().read_u32(a[0])? {
+        0x1998_0330 => 3,
+        0x2007_1026 | VERSION_3 => 6,
+        _ => {
+            c.mem().write_u32(a[0], VERSION_3)?;
+            return if a[1] == 0 { Ok(0) } else { Err(Errno::Inval.into()) };
+        }
+    };
+    let pid = c.mem().read_u32(a[0] + 4)?;
+    if pid != 0 && !c.s.procs.contains_key(&pid) {
+        return Err(Errno::Srch.into());
+    }
+    if a[1] != 0 {
+        c.mem().write_bytes(a[1], &vec![0; words * 4])?;
+    }
+    Ok(0)
+}
+
+pub(super) fn sysinfo(c: &mut Ctx, a: &Args) -> Ret {
+    let (total, used) = (c.s.config.max_memory, c.s.memory_used());
+    let uptime = c.host.monotonic() / 1_000_000_000;
+    let mut b = [uptime, 0, 0, 0, total, total - used, 0, 0, 0, 0].map(u64::to_le_bytes).concat();
+    b.extend((c.s.procs.len() as u64).to_le_bytes());
+    b.extend([0; 16]);
+    b.extend(1u64.to_le_bytes()); // the unit is one byte
+    c.mem().write_bytes(a[0], &b)?;
+    Ok(0)
+}
+
+/// Every thread has the ordinary policy, which has only priority 0.
+pub(super) fn sched_getscheduler(c: &mut Ctx, a: &Args) -> Ret {
+    known_thread(c, a[0])
+}
+pub(super) fn sched_getparam(c: &mut Ctx, a: &Args) -> Ret {
+    known_thread(c, a[0])?;
+    c.mem().write_u32(a[1], 0)?;
+    Ok(0)
+}
+fn known_thread(c: &mut Ctx, tid: u64) -> Ret {
+    let tid = tid as u32;
+    if tid == 0 || tid == c.t.tid || c.s.threads.contains_key(&tid) { Ok(0) } else { Err(Errno::Srch.into()) }
+}
+pub(super) fn sched_get_priority_max(_: &mut Ctx, a: &Args) -> Ret {
+    match a[0] {
+        1 | 2 => Ok(99),
+        0 | 3 | 5 => Ok(0),
+        _ => Err(Errno::Inval.into()),
+    }
+}
+pub(super) fn sched_get_priority_min(_: &mut Ctx, a: &Args) -> Ret {
+    match a[0] {
+        1 | 2 => Ok(1),
+        0 | 3 | 5 => Ok(0),
+        _ => Err(Errno::Inval.into()),
+    }
+}
+
 pub(super) fn sched_yield(_: &mut Ctx, _: &Args) -> Ret {
     Ok(0)
 }
@@ -414,7 +497,7 @@ pub(super) fn sched_getaffinity(c: &mut Ctx, a: &Args) -> Ret {
     if a[1] < 8 || !a[1].is_multiple_of(8) {
         return Err(Errno::Inval.into());
     }
-    // One CPU until M3.
+    // One CPU until M6.
     c.mem().write_bytes(a[2], &1u64.to_le_bytes())?;
     Ok(8)
 }

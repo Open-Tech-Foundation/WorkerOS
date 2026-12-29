@@ -14,15 +14,22 @@ There is one user, 1000, who is not root.
 | 22 | `epoll_pwait` | |
 | 23 | `dup` | |
 | 24 | `dup3` | |
-| 25 | `fcntl` | `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL`, `F_GETPIPE_SZ`. No file locks |
+| 25 | `fcntl` | `F_DUPFD`, `F_DUPFD_CLOEXEC`, `F_GETFD`, `F_SETFD`, `F_GETFL`, `F_SETFL`, `F_GETPIPE_SZ`, and record locks without deadlock detection |
+| 26 | `inotify_init1` | |
+| 27 | `inotify_add_watch` | No access, open or close-without-writing events |
+| 28 | `inotify_rm_watch` | |
 | 29 | `ioctl` | Terminals, `FIONREAD`, `FIONBIO`, `FIOCLEX`, `FIONCLEX` |
+| 32 | `flock` | |
 | 34 | `mkdirat` | |
 | 35 | `unlinkat` | |
 | 36 | `symlinkat` | |
 | 37 | `linkat` | Files only, not symbolic links |
 | 38 | `renameat` | |
+| 43 | `statfs` | |
+| 44 | `fstatfs` | |
 | 45 | `truncate` | |
 | 46 | `ftruncate` | |
+| 47 | `fallocate` | Only to extend a file |
 | 48 | `faccessat` | |
 | 49 | `chdir` | |
 | 50 | `fchdir` | |
@@ -41,6 +48,9 @@ There is one user, 1000, who is not root.
 | 66 | `writev` | At most 1 MiB per call |
 | 67 | `pread64` | At most 1 MiB per call |
 | 68 | `pwrite64` | At most 1 MiB per call |
+| 69 | `preadv` | At most 1 MiB per call |
+| 70 | `pwritev` | At most 1 MiB per call |
+| 71 | `sendfile` | At most 1 MiB per call |
 | 72 | `pselect6` | The remaining time is not written back |
 | 73 | `ppoll` | The remaining time is not written back |
 | 78 | `readlinkat` | |
@@ -48,18 +58,28 @@ There is one user, 1000, who is not root.
 | 80 | `fstat` | As above |
 | 82 | `fsync` | Waits until the host saved the files. Without a host that saves, it returns at once |
 | 83 | `fdatasync` | As `fsync` |
+| 85 | `timerfd_create` | |
+| 86 | `timerfd_settime` | No `TFD_TIMER_CANCEL_ON_SET` |
+| 87 | `timerfd_gettime` | |
 | 88 | `utimensat` | Stores the modification time only |
+| 90 | `capget` | There are no capabilities |
 | 93 | `exit` | |
 | 94 | `exit_group` | |
 | 95 | `waitid` | No process descriptors (`P_PIDFD`) |
 | 96 | `set_tid_address` | |
 | 98 | `futex` | Wait, wake and requeue. No priority inheritance |
 | 101 | `nanosleep` | |
+| 102 | `getitimer` | `ITIMER_REAL` only |
+| 103 | `setitimer` | `ITIMER_REAL` only |
 | 113 | `clock_gettime` | Thread CPU time is the whole process's |
 | 114 | `clock_getres` | |
 | 115 | `clock_nanosleep` | |
-| 123 | `sched_getaffinity` | One CPU until M3 |
+| 120 | `sched_getscheduler` | Always the normal policy |
+| 121 | `sched_getparam` | |
+| 123 | `sched_getaffinity` | One CPU until M6 |
 | 124 | `sched_yield` | Has no effect: threads take turns by time slice |
+| 125 | `sched_get_priority_max` | |
+| 126 | `sched_get_priority_min` | |
 | 129 | `kill` | Each signal is queued once, including real-time signals |
 | 130 | `tkill` | |
 | 131 | `tgkill` | |
@@ -77,6 +97,7 @@ There is one user, 1000, who is not root.
 | 160 | `uname` | |
 | 165 | `getrusage` | CPU time only, all as user time |
 | 166 | `umask` | |
+| 167 | `prctl` | Thread names only |
 | 169 | `gettimeofday` | |
 | 172 | `getpid` | |
 | 173 | `getppid` | |
@@ -85,21 +106,48 @@ There is one user, 1000, who is not root.
 | 176 | `getgid` | Always 1000 |
 | 177 | `getegid` | Always 1000 |
 | 178 | `gettid` | |
+| 179 | `sysinfo` | No load averages |
+| 199 | `socketpair` | Unix stream sockets only |
+| 204 | `getsockname` | |
+| 205 | `getpeername` | |
+| 206 | `sendto` | |
+| 207 | `recvfrom` | No `MSG_WAITALL` |
+| 209 | `getsockopt` | `SOL_SOCKET` basics |
+| 210 | `shutdown` | |
+| 211 | `sendmsg` | Cannot pass descriptors until M5 |
+| 212 | `recvmsg` | As `sendmsg` |
 | 214 | `brk` | |
 | 215 | `munmap` | |
+| 216 | `mremap` | No `MREMAP_DONTUNMAP` |
 | 220 | `clone` | The flags used by `fork`, `vfork`, `posix_spawn` and threads |
 | 221 | `execve` | |
-| 222 | `mmap` | Files are copied when mapped. No writable shared file mappings |
+| 222 | `mmap` | Reading past the end of a mapped file gives zeros, not `SIGBUS` |
+| 223 | `fadvise64` | Accepted and ignored |
 | 226 | `mprotect` | |
-| 233 | `madvise` | `MADV_DONTNEED`, `MADV_FREE` and access hints, which are ignored |
+| 227 | `msync` | Writes back every shared mapping |
+| 233 | `madvise` | `MADV_DONTNEED`, `MADV_FREE`, `MADV_DONTFORK`, `MADV_DOFORK`, and access hints, which are ignored |
 | 260 | `wait4` | |
 | 261 | `prlimit64` | Only the number of open files can be changed |
 | 276 | `renameat2` | `RENAME_NOREPLACE` only |
 | 278 | `getrandom` | At most 1 MiB per call |
+| 279 | `memfd_create` | No sealing |
+| 285 | `copy_file_range` | At most 1 MiB per call |
 | 291 | `statx` | As `newfstatat` |
+| 436 | `close_range` | No `CLOSE_RANGE_UNSHARE` |
 | 439 | `faccessat2` | |
 
+## Files in `/proc`
+
+`meminfo`, `cpuinfo`, `stat`, `uptime`, `loadavg`, `version`, `mounts`,
+`sys/kernel/osrelease`, and for each process `maps`, `stat`, `statm`, `status`,
+`comm` and `cmdline`. `self` also has `exe`, `cwd` and `fd`. Listing `/proc` does
+not show them.
+
 ## Differences worth knowing
+
+- Programs and libraries are read from their file when a page is first used, and
+  processes share those pages. Changing a program file while it runs is allowed,
+  and can break the running program.
 
 - A `fork` child shares memory copy-on-write. When memory runs out, the program
   that asks for more is stopped, as with Linux's out-of-memory handling.

@@ -3,9 +3,12 @@
 //! Rule: never report success for something that did not happen. A call or option
 //! that is not supported returns an error.
 
+mod events;
 mod files;
 mod memory;
+mod proc;
 mod signals;
+mod sockets;
 mod tasks;
 #[cfg(test)]
 mod tests;
@@ -18,9 +21,11 @@ use crate::host::Host;
 use crate::mm::Memory;
 use crate::system::{Process, Stop, System, Thread};
 use crate::vfs::Vfs;
+use events::*;
 use files::*;
 use memory::*;
 use signals::*;
+use sockets::*;
 use std::rc::Rc;
 use tasks::*;
 use waiting::*;
@@ -76,14 +81,21 @@ syscalls! {
     23 dup
     24 dup3
     25 fcntl
+    26 inotify_init1
+    27 inotify_add_watch
+    28 inotify_rm_watch
     29 ioctl
+    32 flock
     34 mkdirat
     35 unlinkat
     36 symlinkat
     37 linkat
     38 renameat
+    43 statfs
+    44 fstatfs
     45 truncate
     46 ftruncate
+    47 fallocate
     48 faccessat
     49 chdir
     50 fchdir
@@ -102,6 +114,9 @@ syscalls! {
     66 writev
     67 pread64
     68 pwrite64
+    69 preadv
+    70 pwritev
+    71 sendfile
     72 pselect6
     73 ppoll
     78 readlinkat
@@ -109,18 +124,28 @@ syscalls! {
     80 fstat
     82 fsync
     83 fdatasync
+    85 timerfd_create
+    86 timerfd_settime
+    87 timerfd_gettime
     88 utimensat
+    90 capget
     93 exit
     94 exit_group
     95 waitid
     96 set_tid_address
     98 futex
     101 nanosleep
+    102 getitimer
+    103 setitimer
     113 clock_gettime
     114 clock_getres
     115 clock_nanosleep
+    120 sched_getscheduler
+    121 sched_getparam
     123 sched_getaffinity
     124 sched_yield
+    125 sched_get_priority_max
+    126 sched_get_priority_min
     129 kill
     130 tkill
     131 tgkill
@@ -138,6 +163,7 @@ syscalls! {
     160 uname
     165 getrusage
     166 umask
+    167 prctl
     169 gettimeofday
     172 getpid
     173 getppid
@@ -146,27 +172,58 @@ syscalls! {
     176 getgid
     177 getegid
     178 gettid
+    179 sysinfo
+    199 socketpair
+    204 getsockname
+    205 getpeername
+    206 sendto
+    207 recvfrom
+    209 getsockopt
+    210 shutdown
+    211 sendmsg
+    212 recvmsg
     214 brk
     215 munmap
+    216 mremap
     220 clone
     221 execve
     222 mmap
+    223 fadvise64
     226 mprotect
+    227 msync
     233 madvise
     260 wait4
     261 prlimit64
     276 renameat2
     278 getrandom
+    279 memfd_create
+    285 copy_file_range
     291 statx
+    436 close_range
     439 faccessat2
 }
 
-/// Carry out the call the thread just made.
+/// Carry out the call the thread just made. A call that touches a page of a file
+/// that was not read yet is repeated once the page is there.
 pub(crate) fn syscall(s: &mut System, t: &mut Thread, host: &mut dyn Host) -> Ret {
     let n = t.cpu.s.x[8];
     let a: Args = t.cpu.s.x[..6].try_into().unwrap();
     let tid = t.tid;
-    let r = dispatch(&mut Ctx { s, t, host }, n, &a);
+    let r = loop {
+        if let Some(space) = s.procs.get(&t.pid).and_then(|p| s.spaces.get_mut(&p.space)) {
+            space.mem.absent = None;
+        }
+        let r = dispatch(&mut Ctx { s, t, host }, n, &a);
+        if !matches!(r, Err(Stop::Error(Errno::Fault))) {
+            break r;
+        }
+        let Some(addr) = s.memory(t.pid).space.absent else { break r };
+        match s.fill(t.pid, addr) {
+            Ok(true) => {}
+            Ok(false) => break Err(Stop::Wait(vec![Chan::Storage])),
+            Err(e) => break Err(e.into()),
+        }
+    };
     if host.tracing() {
         let name = SYSCALLS.iter().find(|s| s.0 == n).map_or("unknown", |s| s.1);
         let [a, b, c, d, e, f] = a;

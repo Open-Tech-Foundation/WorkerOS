@@ -61,6 +61,8 @@ jobs:
       - run: tsr test-browser
         env:
           GUEST: ${{ runner.temp }}/guest
+      # One browser: Node is slow without the JIT, and three take too long here.
+      - run: tests/browser/runtimes.sh chromium
 
   coreutils:
     name: Coreutils
@@ -74,4 +76,4 @@ jobs:
             crates/wsh-utils
             crates/wsh-grep
       - run: cargo build --locked --manifest-path crates/wsh-utils/Cargo.toml
-      - run: cargo build --locked --manifest-path crates/wsh-grep/Cargo.toml
+      - run: cargo test --locked --manifest-path crates/wsh-grep/Cargo.toml

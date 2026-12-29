@@ -3,10 +3,16 @@
 //! Frames of real memory live in one [`FramePool`] shared by every process. Each
 //! process has an [`AddressSpace`]; a [`Memory`] pairs the two for one access.
 //! Pages are allocated on first touch, and `fork` shares them copy-on-write.
+//!
+//! Pages of files are read when first touched. This module cannot read files, so
+//! it reports such a page as absent; the kernel then fills it and repeats what the
+//! program did. Filled pages are kept by content and shared by every process.
 
 use crate::errno::{Errno, SysResult};
 use std::cell::RefCell;
 use std::collections::{BTreeMap, HashMap};
+use crate::hash::Hash;
+use crate::vfs::Ino;
 use std::rc::Rc;
 use workeros_cpu::{Access, Fault, Mem};
 
@@ -35,22 +41,31 @@ pub struct FramePool {
     uses: Vec<u32>,
     free: Vec<u32>,
     max: usize,
+    /// Pages of files: the chunk they are from, and the page within it.
+    cache: HashMap<PageKey, u32>,
 }
+/// Names a page of a file by its contents, so it can never be out of date.
+pub type PageKey = (Hash, u32);
 
 impl FramePool {
     pub fn new(max_bytes: u64) -> Self {
-        FramePool { frames: Vec::new(), uses: Vec::new(), free: Vec::new(), max: (max_bytes / PAGE) as usize }
+        FramePool { frames: Vec::new(), uses: Vec::new(), free: Vec::new(), max: (max_bytes / PAGE) as usize, cache: HashMap::new() }
     }
-    /// Bytes of real memory in use.
     /// The most memory ever in use, in bytes: freed frames are kept for reuse.
     pub fn peak(&self) -> u64 {
         self.frames.len() as u64 * PAGE
     }
+    /// Bytes of real memory in use. Cached pages that no process uses do not count,
+    /// because they are given up when memory runs short.
     pub fn used(&self) -> u64 {
-        (self.frames.len() - self.free.len()) as u64 * PAGE
+        let unused = self.cache.values().filter(|f| self.uses[**f as usize] == 1).count();
+        (self.frames.len() - self.free.len() - unused) as u64 * PAGE
     }
     /// A frame with one use. Its contents are zero.
-    fn alloc(&mut self) -> Option<u32> {
+    pub(crate) fn alloc(&mut self) -> Option<u32> {
+        if self.free.is_empty() && self.frames.len() >= self.max {
+            self.drop_unused();
+        }
         if let Some(f) = self.free.pop() {
             self.frames[f as usize].fill(0);
             self.uses[f as usize] = 1;
@@ -63,7 +78,39 @@ impl FramePool {
         self.uses.push(1);
         Some(self.frames.len() as u32 - 1)
     }
-    fn release(&mut self, f: u32) {
+    /// Forget cached pages that no process uses.
+    fn drop_unused(&mut self) {
+        let (uses, free) = (&mut self.uses, &mut self.free);
+        self.cache.retain(|_, f| {
+            let used = uses[*f as usize] > 1;
+            if !used {
+                uses[*f as usize] = 0;
+                free.push(*f);
+            }
+            used
+        });
+    }
+    /// One more use of a cached page. `read` provides it if it is not cached.
+    fn cached(&mut self, key: PageKey, read: impl FnOnce(&mut [u8])) -> Option<u32> {
+        let f = match self.cache.get(&key) {
+            Some(f) => *f,
+            None => {
+                let f = self.alloc()?;
+                read(&mut self.frames[f as usize][..]);
+                self.cache.insert(key, f);
+                f
+            }
+        };
+        self.uses[f as usize] += 1;
+        Some(f)
+    }
+    pub fn page(&self, f: u32) -> &[u8; PAGE as usize] {
+        &self.frames[f as usize]
+    }
+    pub fn page_mut(&mut self, f: u32) -> &mut [u8; PAGE as usize] {
+        &mut self.frames[f as usize]
+    }
+    pub(crate) fn release(&mut self, f: u32) {
         let uses = &mut self.uses[f as usize];
         *uses -= 1;
         if *uses == 0 {
@@ -73,7 +120,20 @@ impl FramePool {
 }
 
 /// Memory mapped `MAP_SHARED`: pages by index, seen by every process that maps it.
-type Shared = Rc<RefCell<HashMap<u64, u32>>>;
+pub type Shared = Rc<RefCell<HashMap<u64, u32>>>;
+
+/// Keeps a file open while it is mapped.
+#[derive(Debug)]
+pub struct MappedFile {
+    pub ino: Ino,
+    /// Files to close, for the kernel to act on.
+    pub closing: Rc<RefCell<Vec<Ino>>>,
+}
+impl Drop for MappedFile {
+    fn drop(&mut self) {
+        self.closing.borrow_mut().push(self.ino);
+    }
+}
 
 #[derive(Debug, Clone)]
 struct Area {
@@ -81,8 +141,12 @@ struct Area {
     prot: Prot,
     /// The shared object, and the address its page 0 would have.
     shared: Option<(Shared, u64)>,
-    /// Holds a copy of a file, so its pages cannot be dropped and refilled.
-    file: bool,
+    /// The file untouched pages are read from, and the address of its start.
+    file: Option<(Rc<MappedFile>, u64)>,
+    /// Pages differ from the file, so they cannot be dropped and read again.
+    dirty: bool,
+    /// Not given to `fork` children.
+    keep: bool,
 }
 
 /// Identifies a futex word: the same word has the same key in every process.
@@ -131,6 +195,8 @@ pub struct AddressSpace {
     exec: Tlb,
     code_changed: bool,
     out_of_memory: bool,
+    /// A page of a file that an access needs: see [`Memory::fill`].
+    pub absent: Option<u64>,
 }
 
 pub fn page_up(v: u64) -> Option<u64> {
@@ -167,6 +233,37 @@ impl AddressSpace {
 
     fn area(&self, addr: u64) -> Option<&Area> {
         self.areas.range(..=addr).next_back().map(|(_, a)| a).filter(|a| a.end > addr)
+    }
+
+    /// The file and position behind an address.
+    pub fn file_at(&self, addr: u64) -> Option<(Ino, u64)> {
+        let (f, start) = self.area(addr)?.file.as_ref()?;
+        Some((f.ino, (addr & !OFFSET).wrapping_sub(*start)))
+    }
+
+    /// The shared object behind an address, and the position in it.
+    pub fn object_at(&self, addr: u64) -> Option<(Shared, u64)> {
+        let (o, start) = self.area(addr)?.shared.as_ref()?;
+        Some((o.clone(), addr.wrapping_sub(*start)))
+    }
+
+    /// Pages in a range that are still to be read from their file.
+    pub fn absent_pages(&self, addr: u64, end: u64) -> Vec<u64> {
+        let areas = self.areas.range(..end).filter(|(_, a)| a.end > addr && a.file.is_some());
+        areas
+            .flat_map(|(s, a)| (addr.max(*s) / PAGE..end.min(a.end) / PAGE).filter(|p| !self.pages.contains_key(p)))
+            .map(|p| p * PAGE)
+            .collect()
+    }
+
+    /// The mappings, as `/proc/self/maps` shows them.
+    pub fn list(&self) -> impl Iterator<Item = (u64, u64, Prot, bool)> + '_ {
+        self.areas.iter().map(|(s, a)| (*s, a.end, a.prot, a.shared.is_some()))
+    }
+
+    /// Real memory of private mappings, in pages.
+    pub fn resident(&self) -> usize {
+        self.pages.len()
     }
 
     pub fn is_mapped(&self, addr: u64, end: u64) -> bool {
@@ -234,13 +331,15 @@ fn pieces(addr: u64, len: usize) -> impl Iterator<Item = (u64, usize, usize)> {
 }
 
 /// How a new mapping behaves.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone)]
 pub enum MapKind {
     Private,
     /// Stays shared with children after `fork`.
     Shared,
-    /// A private copy of file data.
-    File,
+    /// Part of an object that others may have mapped too, from this position.
+    Object(Shared, u64),
+    /// Private pages of a file from this position, read when first touched.
+    File(Rc<MappedFile>, u64),
 }
 
 /// One process's memory, ready for use.
@@ -254,8 +353,15 @@ impl Memory<'_> {
     pub fn map(&mut self, addr: u64, len: u64, prot: Prot, kind: MapKind) -> SysResult<()> {
         let end = check(addr, len)?;
         self.unmap(addr, len)?;
-        let shared = (kind == MapKind::Shared).then(|| (Shared::default(), addr));
-        self.space.areas.insert(addr, Area { end, prot, shared, file: kind == MapKind::File });
+        let (mut shared, mut file) = (None, None);
+        match kind {
+            MapKind::Private => {}
+            MapKind::Shared => shared = Some((Shared::default(), addr)),
+            MapKind::Object(o, at) => shared = Some((o, addr.wrapping_sub(at))),
+            MapKind::File(f, at) => file = Some((f, addr.wrapping_sub(at))),
+        }
+        self.space.code_changed |= prot.allows(Prot::EXEC);
+        self.space.areas.insert(addr, Area { end, prot, shared, file, dirty: false, keep: false });
         Ok(())
     }
 
@@ -309,11 +415,84 @@ impl Memory<'_> {
         }
         self.space.split(addr);
         self.space.split(end);
-        if self.space.areas.range(addr..end).any(|(_, a)| a.file || a.shared.is_some()) {
+        if self.space.areas.range(addr..end).any(|(_, a)| a.dirty || a.shared.is_some()) {
             return Err(Errno::Inval);
         }
         self.drop_pages(addr, end);
         self.space.flush();
+        Ok(())
+    }
+
+    /// Say that a mapping holds data that is nowhere else.
+    pub fn set_dirty(&mut self, addr: u64) {
+        if let Some(a) = self.space.areas.get_mut(&addr) {
+            a.dirty = true;
+        }
+    }
+
+    /// `MADV_DONTFORK` and `MADV_DOFORK`.
+    pub fn keep_from_children(&mut self, addr: u64, len: u64, keep: bool) -> SysResult<()> {
+        let end = check(addr, len)?;
+        if !self.space.is_mapped(addr, end) {
+            return Err(Errno::Nomem);
+        }
+        self.space.split(addr);
+        self.space.split(end);
+        self.space.areas.range_mut(addr..end).for_each(|(_, a)| a.keep = keep);
+        Ok(())
+    }
+
+    /// Move or resize a mapping: `mremap`. `to` is a free range.
+    pub fn remap(&mut self, addr: u64, len: u64, to: u64, new_len: u64) -> SysResult<()> {
+        let end = check(addr, len)?;
+        let new_end = check(to, new_len)?;
+        if self.space.area(addr).is_none_or(|a| a.end < end) {
+            return Err(Errno::Fault);
+        }
+        if new_len < len {
+            self.unmap(addr + new_len, len - new_len)?;
+        }
+        let kept = addr + len.min(new_len);
+        self.space.split(addr);
+        self.space.split(kept);
+        let Some(mut a) = self.space.areas.remove(&addr) else { return Err(Errno::Fault) };
+        let delta = to.wrapping_sub(addr);
+        a.end = new_end;
+        if let Some((_, start)) = &mut a.shared {
+            *start = start.wrapping_add(delta);
+        }
+        if let Some((_, start)) = &mut a.file {
+            *start = start.wrapping_add(delta);
+        }
+        self.space.code_changed |= a.prot.allows(Prot::EXEC);
+        self.space.areas.insert(to, a);
+        if delta != 0 {
+            let old: Vec<u64> = (addr / PAGE..kept / PAGE).filter(|p| self.space.pages.contains_key(p)).collect();
+            for p in old {
+                if let Some(f) = self.space.pages.remove(&p) {
+                    self.space.pages.insert((p * PAGE).wrapping_add(delta) / PAGE, f);
+                }
+            }
+            self.space.flush();
+        }
+        Ok(())
+    }
+
+    /// Provide a page of a file that was absent.
+    pub fn fill(&mut self, addr: u64, key: PageKey, read: impl FnOnce(&mut [u8])) -> SysResult<()> {
+        let f = self.pool.cached(key, read);
+        self.fill_with(addr, f)
+    }
+    /// The same for a page past the end of the file.
+    pub fn fill_zero(&mut self, addr: u64) -> SysResult<()> {
+        let f = self.pool.alloc();
+        self.fill_with(addr, f)
+    }
+    fn fill_with(&mut self, addr: u64, f: Option<u32>) -> SysResult<()> {
+        self.space.out_of_memory |= f.is_none();
+        if let Some(old) = self.space.pages.insert(addr / PAGE, f.ok_or(Errno::Nomem)?) {
+            self.pool.release(old);
+        }
         Ok(())
     }
 
@@ -327,6 +506,7 @@ impl Memory<'_> {
         s.split(addr);
         s.split(end);
         for (_, a) in s.areas.range_mut(addr..end) {
+            a.dirty |= a.file.is_some() && prot.allows(Prot::WRITE);
             s.code_changed |= a.prot.allows(Prot::EXEC) || prot.allows(Prot::EXEC);
             a.prot = prot;
         }
@@ -336,12 +516,18 @@ impl Memory<'_> {
 
     /// A copy for `fork`: private pages are shared until one side writes.
     pub fn fork(&mut self) -> AddressSpace {
-        for f in self.space.pages.values() {
+        let mut child = AddressSpace { areas: self.space.areas.clone(), pages: self.space.pages.clone(), ..Default::default() };
+        for f in child.pages.values() {
             self.pool.uses[*f as usize] += 1;
+        }
+        let kept: Vec<(u64, u64)> = child.areas.iter().filter(|(_, a)| a.keep).map(|(s, a)| (*s, a.end - s)).collect();
+        let mut mem = Memory { space: &mut child, pool: self.pool };
+        for (at, len) in kept {
+            let _ = mem.unmap(at, len); // cannot fail: it is one of its own areas
         }
         // Our own writes must now go through the copy check again.
         self.space.write.tag.fill(0);
-        AddressSpace { areas: self.space.areas.clone(), pages: self.space.pages.clone(), ..Default::default() }
+        child
     }
 
     /// Free everything.
@@ -383,7 +569,7 @@ impl Memory<'_> {
         let page = addr / PAGE;
         let s = &mut *self.space;
         let found = if let Some((obj, origin)) = s.area(addr).and_then(|a| a.shared.as_ref()) {
-            let index = page.wrapping_sub(origin / PAGE);
+            let index = addr.wrapping_sub(*origin) / PAGE;
             let mut pages = obj.borrow_mut();
             pages.get(&index).copied().or_else(|| {
                 let f = self.pool.alloc()?;
@@ -401,6 +587,10 @@ impl Memory<'_> {
                     s.exec.forget(page);
                 }),
                 Some(f) => Some(f),
+                None if s.area(addr).is_some_and(|a| a.file.is_some()) => {
+                    s.absent = Some(addr);
+                    return None;
+                }
                 None => self.pool.alloc().inspect(|f| {
                     s.pages.insert(page, *f);
                 }),
@@ -613,6 +803,73 @@ mod tests {
         assert_eq!(m.space.find_free(0x3000, top), Some(top - 0x7000));
         assert!(!m.space.is_free(top - 0x2000, 0x2000));
         assert!(m.space.is_free(top - 0x3000, 0x2000));
+    }
+
+    fn file() -> (Rc<MappedFile>, Rc<RefCell<Vec<Ino>>>) {
+        let closing: Rc<RefCell<Vec<Ino>>> = Rc::default();
+        (Rc::new(MappedFile { ino: 7, closing: closing.clone() }), closing)
+    }
+
+    #[test]
+    fn file_pages_are_read_once_and_shared() {
+        let mut m = space();
+        let (f, closing) = file();
+        m.map(0x10000, 0x3000, Prot::READ, MapKind::File(f.clone(), 0x5000)).unwrap();
+        m.map(0x20000, 0x1000, Prot::RW, MapKind::File(f, 0x6000)).unwrap();
+        assert!(m.load::<1>(0x11010).is_err());
+        assert_eq!(m.space.absent, Some(0x11010));
+        assert!(!m.space.out_of_memory());
+        assert_eq!(m.space.file_at(0x11010), Some((7, 0x6000)));
+        assert_eq!(m.space.absent_pages(0x11000, 0x20000), [0x11000, 0x12000]);
+        m.fill(0x11010, ([1; 32], 6), |b| b.fill(3)).unwrap();
+        m.fill(0x20000, ([1; 32], 6), |_| panic!("it is cached")).unwrap();
+        assert_eq!(m.load::<1>(0x11010), Ok([3]));
+        m.store(0x20010, [9u8]).unwrap();
+        assert_eq!(m.load::<1>(0x11010), Ok([3]), "a private write is not seen elsewhere");
+        m.discard(0x11000, 0x1000).unwrap();
+        assert!(m.load::<1>(0x11010).is_err(), "it is read from the file again");
+        m.clear();
+        assert_eq!(*closing.borrow(), [7], "closed once, after its last mapping");
+        assert_eq!((m.pool.used(), m.pool.cache.len()), (0, 1), "the page stays cached");
+        m.pool.drop_unused();
+        assert_eq!((m.pool.free.len(), m.pool.cache.len()), (m.pool.frames.len(), 0));
+    }
+
+    #[test]
+    fn remapping_moves_pages() {
+        let mut m = space();
+        let object = Shared::default();
+        m.map(0x10000, 0x3000, Prot::RW, MapKind::Private).unwrap();
+        m.map(0x30000, 0x1000, Prot::RW, MapKind::Object(object.clone(), 0x2000)).unwrap();
+        m.store(0x11000, [5u8]).unwrap();
+        m.store(0x30000, [6u8]).unwrap();
+        assert!(object.borrow().contains_key(&2));
+        m.remap(0x10000, 0x3000, 0x50000, 0x5000).unwrap();
+        assert_eq!(m.load::<1>(0x51000), Ok([5]));
+        assert_eq!(m.load::<1>(0x54000), Ok([0]));
+        assert!(m.load::<1>(0x11000).is_err());
+        m.remap(0x50000, 0x5000, 0x20000, 0x5000).unwrap();
+        assert_eq!(m.load::<1>(0x21000), Ok([5]), "also to a lower address");
+        m.remap(0x20000, 0x5000, 0x50000, 0x5000).unwrap();
+        m.remap(0x50000, 0x5000, 0x50000, 0x1000).unwrap();
+        assert!(m.load::<1>(0x51000).is_err());
+        m.remap(0x30000, 0x1000, 0x70000, 0x1000).unwrap();
+        assert_eq!(m.load::<1>(0x70000), Ok([6]));
+        assert_eq!(m.remap(0x50000, 0x2000, 0x90000, 0x2000), Err(Errno::Fault));
+    }
+
+    #[test]
+    fn some_memory_stays_with_the_parent() {
+        let mut m = space();
+        m.map(0x10000, 0x2000, Prot::RW, MapKind::Private).unwrap();
+        m.store(0x10000, [1u8]).unwrap();
+        m.store(0x11000, [1u8]).unwrap();
+        m.keep_from_children(0x11000, 0x1000, true).unwrap();
+        let mut child = m.fork();
+        assert_eq!(m.load::<1>(0x11000), Ok([1]));
+        let mut c = Memory { space: &mut child, pool: m.pool };
+        assert_eq!(c.load::<1>(0x10000), Ok([1]));
+        assert!(c.load::<1>(0x11000).is_err());
     }
 
     #[test]

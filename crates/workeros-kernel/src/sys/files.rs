@@ -64,6 +64,11 @@ impl Ctx<'_> {
 
     /// Where a path leads, if it exists: special files are known by name.
     fn real(&mut self, path: &str) -> String {
+        match path {
+            "/proc/self/exe" => return self.p().exe.clone(),
+            "/proc/self/cwd" => return self.p().cwd.clone(),
+            _ => {}
+        }
         self.s.vfs.realpath(path).unwrap_or_else(|_| path.to_string())
     }
 
@@ -81,7 +86,7 @@ impl Ctx<'_> {
         Some(self.file(fd).map_err(|_| Errno::Noent))
     }
 
-    fn install(&mut self, f: Rc<OpenFile>, cloexec: bool) -> SysResult<u64> {
+    pub(super) fn install(&mut self, f: Rc<OpenFile>, cloexec: bool) -> SysResult<u64> {
         let p = self.p();
         match p.files.next(0, p.max_files) {
             Ok(fd) => {
@@ -109,6 +114,13 @@ pub(super) fn openat(c: &mut Ctx, a: &Args) -> Ret {
     let real = c.real(&path);
     if let Some(f) = c.own_fd(&real) {
         return Ok(c.install(f?, cloexec)?);
+    }
+    let path = if path.starts_with("/proc/self/") { real.clone() } else { path };
+    if let Some(text) = proc::text(c, &real) {
+        if flags & 3 != 0 {
+            return Err(Errno::Acces.into());
+        }
+        return Ok(c.install(OpenFile::new(Kind::Text(text.into_bytes()), &path, kept), cloexec)?);
     }
     if let Some(kind) = device(c, &real, flags)? {
         let f = OpenFile::new(kind, &path, kept);
@@ -178,7 +190,24 @@ fn device(c: &mut Ctx, path: &str, flags: u32) -> SysResult<Option<Kind>> {
 
 pub(super) fn close(c: &mut Ctx, a: &Args) -> Ret {
     let f = c.p().files.take(a[0])?;
-    c.s.release_file(f);
+    c.s.close_for(c.t.pid, f);
+    Ok(0)
+}
+
+pub(super) fn close_range(c: &mut Ctx, a: &Args) -> Ret {
+    const CLOEXEC: u32 = 4;
+    let (first, last, flags) = (a[0] as u32, a[1] as u32, a[2] as u32);
+    if first > last || flags & !CLOEXEC != 0 {
+        return Err(Errno::Inval.into());
+    }
+    let end = (last as u64 + 1).min(c.p().files.count() as u64);
+    for fd in first as u64..end {
+        if flags & CLOEXEC != 0 {
+            let _ = c.p().files.set_cloexec(fd, true); // gaps are fine
+        } else if let Ok(f) = c.p().files.take(fd) {
+            c.s.close_for(c.t.pid, f);
+        }
+    }
     Ok(0)
 }
 
@@ -195,7 +224,7 @@ pub(super) fn dup3(c: &mut Ctx, a: &Args) -> Ret {
     let p = c.p();
     let to = usize::try_from(a[1] as i32).ok().filter(|n| *n < p.max_files).ok_or(Errno::Badf)?;
     if let Some(old) = p.files.put(to, f, a[2] as u32 & O_CLOEXEC != 0) {
-        c.s.release_file(old);
+        c.s.close_for(c.t.pid, old);
     }
     Ok(to as u64)
 }
@@ -223,7 +252,7 @@ pub(super) fn fcntl(c: &mut Ctx, a: &Args) -> Ret {
             Ok(0)
         }
         1032 if matches!(f.kind, Kind::PipeRead(_) | Kind::PipeWrite(_)) => Ok(PIPE_CAPACITY as u64),
-        _ => Err(Errno::Inval.into()),
+        cmd => record_lock(c, &f, cmd, a[2]),
     }
 }
 
@@ -234,9 +263,14 @@ pub(super) fn pipe2(c: &mut Ctx, a: &Args) -> Ret {
     }
     let pipe = c.s.new_pipe();
     let cloexec = flags & O_CLOEXEC != 0;
-    let r = c.install(OpenFile::new(Kind::PipeRead(pipe.clone()), "pipe:", flags & O_NONBLOCK), cloexec);
+    let r = OpenFile::new(Kind::PipeRead(pipe.clone()), "pipe:", flags & O_NONBLOCK);
     let w = OpenFile::new(Kind::PipeWrite(pipe), "pipe:", flags & O_NONBLOCK | O_WRONLY);
-    let (r, w) = match r {
+    install_two(c, r, w, cloexec, a[0])
+}
+
+/// Give the program two connected files, and write their numbers to `at`.
+pub(super) fn install_two(c: &mut Ctx, r: Rc<OpenFile>, w: Rc<OpenFile>, cloexec: bool, at: u64) -> Ret {
+    let (r, w) = match c.install(r, cloexec) {
         Ok(r) => (r, c.install(w, cloexec)),
         Err(e) => {
             c.s.release_file(w);
@@ -244,7 +278,7 @@ pub(super) fn pipe2(c: &mut Ctx, a: &Args) -> Ret {
         }
     };
     let done = w.and_then(|w| {
-        let stored = c.mem().write_bytes(a[0], &(r | w << 32).to_le_bytes());
+        let stored = c.mem().write_bytes(at, &(r | w << 32).to_le_bytes());
         if stored.is_err() {
             close(c, &[w, 0, 0, 0, 0, 0]).ok();
         }
@@ -293,11 +327,11 @@ fn foreground_only(c: &mut Ctx, t: &Terminal, n: u8) -> Result<(), Stop> {
 }
 
 /// Read up to `len` bytes. `at` reads from a position without moving.
-fn read_data(c: &mut Ctx, f: &Rc<OpenFile>, len: usize, at: Option<u64>) -> Result<Vec<u8>, Stop> {
+pub(super) fn read_data(c: &mut Ctx, f: &Rc<OpenFile>, len: usize, at: Option<u64>) -> Result<Vec<u8>, Stop> {
     if !f.can_read() {
         return Err(Errno::Badf.into());
     }
-    if at.is_some() && !matches!(f.kind, Kind::File(_) | Kind::Dir(..) | Kind::Null | Kind::Zero | Kind::Full | Kind::Random) {
+    if at.is_some() && !matches!(f.kind, Kind::File(_) | Kind::Text(_) | Kind::Dir(..) | Kind::Null | Kind::Zero | Kind::Full | Kind::Random) {
         return Err(Errno::Spipe.into());
     }
     let mut buf = Vec::new();
@@ -319,6 +353,18 @@ fn read_data(c: &mut Ctx, f: &Rc<OpenFile>, len: usize, at: Option<u64>) -> Resu
             c.s.wake(Chan::Event(e.id));
             buf = take.to_le_bytes().to_vec();
         }
+        Kind::Timer(t) => {
+            if len < 8 {
+                return Err(Errno::Inval.into());
+            }
+            let n = t.count.take();
+            if n == 0 {
+                return Err(not_ready(f));
+            }
+            t.changes.set(t.changes.get() + 1);
+            buf = n.to_le_bytes().to_vec();
+        }
+        Kind::Watcher(w) => buf = read_events(w, len)?.ok_or_else(|| not_ready(f))?,
         _ if len == 0 => {}
         Kind::HostInput => match c.host.input(len) {
             Input::Data(d) => buf = d,
@@ -327,6 +373,7 @@ fn read_data(c: &mut Ctx, f: &Rc<OpenFile>, len: usize, at: Option<u64>) -> Resu
         },
         Kind::File(ino) => {
             let from = at.unwrap_or(f.pos.get());
+            c.s.write_back(*ino);
             c.load(c.s.vfs.missing_for_read(*ino, from, len as u64))?;
             buf = vec![0; len];
             let n = c.s.vfs.read_at(*ino, from, &mut buf)?;
@@ -335,7 +382,15 @@ fn read_data(c: &mut Ctx, f: &Rc<OpenFile>, len: usize, at: Option<u64>) -> Resu
                 f.pos.set(f.pos.get() + n as u64);
             }
         }
-        Kind::PipeRead(p) => {
+        Kind::Text(text) => {
+            let from = at.unwrap_or(f.pos.get()).min(text.len() as u64) as usize;
+            buf = text[from..text.len().min(from.saturating_add(len))].to_vec();
+            if at.is_none() {
+                f.pos.set((from + buf.len()) as u64);
+            }
+        }
+        Kind::Socket(Socket { no_read, .. }) if no_read.get() => {}
+        Kind::PipeRead(p) | Kind::Socket(Socket { rx: p, .. }) => {
             let mut data = p.data.borrow_mut();
             if data.is_empty() {
                 return if p.writers.get() == 0 { Ok(buf) } else { Err(not_ready(f)) };
@@ -383,7 +438,7 @@ fn read_data(c: &mut Ctx, f: &Rc<OpenFile>, len: usize, at: Option<u64>) -> Resu
 use crate::host::Input;
 
 /// Write all of `data`, as far as the file accepts it.
-fn write_data(c: &mut Ctx, f: &Rc<OpenFile>, data: &[u8], at: Option<u64>) -> Ret {
+pub(super) fn write_data(c: &mut Ctx, f: &Rc<OpenFile>, data: &[u8], at: Option<u64>) -> Ret {
     if !f.can_write() {
         return Err(Errno::Badf.into());
     }
@@ -396,8 +451,10 @@ fn write_data(c: &mut Ctx, f: &Rc<OpenFile>, data: &[u8], at: Option<u64>) -> Re
                 return Ok(0);
             }
             c.load(c.s.vfs.missing_for_change(*ino, from, len, None))?;
+            c.s.write_back(*ino);
             c.stamp();
             let n = c.s.vfs.write_at(*ino, from, data)? as u64;
+            c.s.reread(*ino);
             if at.is_none() {
                 f.pos.set(from + n);
             }
@@ -410,8 +467,9 @@ fn write_data(c: &mut Ctx, f: &Rc<OpenFile>, data: &[u8], at: Option<u64>) -> Re
             c.host.output(*s, data);
             Ok(len)
         }
-        Kind::PipeWrite(p) => {
-            if p.readers.get() == 0 {
+        Kind::PipeWrite(p) | Kind::Socket(Socket { tx: p, .. }) => {
+            let ended = matches!(&f.kind, Kind::Socket(s) if s.no_write.get());
+            if p.readers.get() == 0 || ended {
                 let info = Info::from_process(0, c.t.pid, UID);
                 c.t.pending.add(signal::SIGPIPE, info);
                 return Err(Errno::Pipe.into());
@@ -464,8 +522,8 @@ fn write_data(c: &mut Ctx, f: &Rc<OpenFile>, data: &[u8], at: Option<u64>) -> Re
             c.s.type_into(t, data, c.host);
             Ok(len)
         }
-        Kind::HostInput | Kind::PipeRead(_) => Err(Errno::Badf.into()),
-        Kind::Dir(..) | Kind::Epoll(_) => Err(Errno::Inval.into()),
+        Kind::HostInput | Kind::PipeRead(_) | Kind::Text(_) | Kind::Watcher(_) => Err(Errno::Badf.into()),
+        Kind::Dir(..) | Kind::Epoll(_) | Kind::Timer(_) => Err(Errno::Inval.into()),
     }
 }
 
@@ -506,7 +564,7 @@ pub(super) fn pwrite64(c: &mut Ctx, a: &Args) -> Ret {
 }
 
 /// The buffers of a vector call, cut to what one call handles.
-fn vector(c: &mut Ctx, at: u64, count: u64) -> SysResult<Vec<(u64, usize)>> {
+pub(super) fn vector(c: &mut Ctx, at: u64, count: u64) -> SysResult<Vec<(u64, usize)>> {
     if count > 1024 {
         return Err(Errno::Inval);
     }
@@ -523,18 +581,32 @@ fn vector(c: &mut Ctx, at: u64, count: u64) -> SysResult<Vec<(u64, usize)>> {
 }
 
 pub(super) fn writev(c: &mut Ctx, a: &Args) -> Ret {
+    writev_at(c, a, None)
+}
+pub(super) fn pwritev(c: &mut Ctx, a: &Args) -> Ret {
+    let at = u64::try_from(a[3] as i64).map_err(|_| Errno::Inval)?;
+    writev_at(c, a, Some(at))
+}
+fn writev_at(c: &mut Ctx, a: &Args, at: Option<u64>) -> Ret {
     let f = c.file(a[0])?;
     let mut data = Vec::new();
     for (base, len) in vector(c, a[1], a[2])? {
         data.extend(c.mem().read_bytes(base, len)?);
     }
-    write_data(c, &f, &data, None)
+    write_data(c, &f, &data, at)
 }
 
 pub(super) fn readv(c: &mut Ctx, a: &Args) -> Ret {
+    readv_at(c, a, None)
+}
+pub(super) fn preadv(c: &mut Ctx, a: &Args) -> Ret {
+    let at = u64::try_from(a[3] as i64).map_err(|_| Errno::Inval)?;
+    readv_at(c, a, Some(at))
+}
+fn readv_at(c: &mut Ctx, a: &Args, at: Option<u64>) -> Ret {
     let f = c.file(a[0])?;
     let list = vector(c, a[1], a[2])?;
-    let data = read_data(c, &f, list.iter().map(|b| b.1).sum(), None)?;
+    let data = read_data(c, &f, list.iter().map(|b| b.1).sum(), at)?;
     let mut rest = &data[..];
     for (base, len) in list {
         let (part, tail) = rest.split_at(len.min(rest.len()));
@@ -548,6 +620,7 @@ pub(super) fn lseek(c: &mut Ctx, a: &Args) -> Ret {
     let f = c.file(a[0])?;
     let size = match &f.kind {
         Kind::File(ino) => c.s.vfs.size(*ino)?,
+        Kind::Text(text) => text.len() as u64,
         Kind::Dir(_, list) => {
             if a[1] == 0 && a[2] == 0 {
                 list.take();
@@ -572,13 +645,20 @@ pub(super) fn ftruncate(c: &mut Ctx, a: &Args) -> Ret {
     let f = c.file(a[0])?;
     match f.kind {
         Kind::File(ino) if f.can_write() && a[1] as i64 >= 0 => {
-            c.load(c.s.vfs.missing_for_change(ino, a[1], 0, Some(a[1])))?;
-            c.stamp();
-            c.s.vfs.truncate(ino, a[1])?;
+            set_size(c, ino, a[1])?;
             Ok(0)
         }
         _ => Err(Errno::Inval.into()),
     }
+}
+
+pub(super) fn set_size(c: &mut Ctx, ino: usize, size: u64) -> Result<(), Stop> {
+    c.load(c.s.vfs.missing_for_change(ino, size, 0, Some(size)))?;
+    c.s.write_back(ino);
+    c.stamp();
+    c.s.vfs.truncate(ino, size)?;
+    c.s.reread(ino);
+    Ok(())
 }
 
 pub(super) fn truncate(c: &mut Ctx, a: &Args) -> Ret {
@@ -592,18 +672,22 @@ pub(super) fn truncate(c: &mut Ctx, a: &Args) -> Ret {
     if m.mode & 0o222 == 0 {
         return Err(Errno::Acces.into());
     }
-    c.load(c.s.vfs.missing_for_change(m.ino, a[1], 0, Some(a[1])))?;
-    c.stamp();
-    c.s.vfs.truncate(m.ino, a[1])?;
+    set_size(c, m.ino, a[1])?;
     Ok(0)
 }
 
 /// Writes reach the file system at once. If the host saves files, wait for that.
 pub(super) fn fsync(c: &mut Ctx, a: &Args) -> Ret {
     match c.file(a[0])?.kind {
-        Kind::File(_) | Kind::Dir(..) => {}
+        Kind::File(ino) => c.s.write_back(ino),
+        Kind::Dir(..) => {}
         _ => return Err(Errno::Inval.into()),
     }
+    wait_saved(c)
+}
+
+/// Wait until the host saved the file system as it is now.
+pub(super) fn wait_saved(c: &mut Ctx) -> Ret {
     let now = c.s.vfs.generation();
     let point = *c.t.save_point.get_or_insert(now);
     if !c.s.config.saves || c.s.saved_point >= point {
@@ -630,6 +714,8 @@ struct Stat {
 
 const S_IFIFO: u32 = 0o010_000;
 const S_IFCHR: u32 = 0o020_000;
+const S_IFREG: u32 = 0o100_000;
+const S_IFSOCK: u32 = 0o140_000;
 
 impl Stat {
     fn of(m: Metadata) -> Stat {
@@ -708,7 +794,9 @@ fn stat_file(c: &mut Ctx, f: &OpenFile) -> SysResult<Stat> {
         Kind::HostOutput(crate::host::Stream::Out) => Stat::special(S_IFIFO | 0o600, 0, 2),
         Kind::HostOutput(_) => Stat::special(S_IFIFO | 0o600, 0, 3),
         Kind::PipeRead(p) | Kind::PipeWrite(p) => Stat::special(S_IFIFO | 0o600, 0, 1 << 33 | p.id as u64),
-        Kind::Event(_) | Kind::Epoll(_) => Stat::special(0o600, 0, 4),
+        Kind::Socket(s) => Stat::special(S_IFSOCK | 0o777, 0, 1 << 33 | s.rx.id as u64),
+        Kind::Text(_) => Stat::special(S_IFREG | 0o444, 0, 5),
+        Kind::Event(_) | Kind::Epoll(_) | Kind::Timer(_) | Kind::Watcher(_) => Stat::special(0o600, 0, 4),
         Kind::Null | Kind::Zero | Kind::Full | Kind::Random => return stat_path(c, &f.path, true),
     })
 }
@@ -718,6 +806,9 @@ fn stat_path(c: &mut Ctx, path: &str, follow: bool) -> SysResult<Stat> {
     let path = real.as_str();
     if let Some(f) = c.own_fd(path) {
         return stat_file(c, &*f?);
+    }
+    if proc::text(c, path).is_some() {
+        return Ok(Stat::special(S_IFREG | 0o444, 0, 5));
     }
     if let Some(name) = path.strip_prefix("/dev/") {
         if let Some((_, rdev)) = DEVICES.iter().find(|d| d.0 == name) {
@@ -791,6 +882,8 @@ pub(super) fn readlinkat(c: &mut Ctx, a: &Args) -> Ret {
     let path = c.path(a[0], a[1])?;
     let target = if path == "/proc/self/exe" {
         c.p().exe.clone()
+    } else if path == "/proc/self/cwd" {
+        c.p().cwd.clone()
     } else if path.starts_with("/proc/self/fd/") {
         c.own_fd(&path).ok_or(Errno::Noent)??.path.clone()
     } else {
@@ -1035,7 +1128,9 @@ pub(super) fn ioctl(c: &mut Ctx, a: &Args) -> Ret {
         }
         0x541b => {
             let n = match &f.kind {
-                Kind::PipeRead(p) => p.data.borrow().len(),
+                Kind::PipeRead(p) | Kind::Socket(Socket { rx: p, .. }) => p.data.borrow().len(),
+                Kind::Watcher(w) => w.queue.borrow().iter().map(Vec::len).sum(),
+                Kind::Text(text) => text.len().saturating_sub(f.pos.get() as usize),
                 Kind::Terminal(t) => t.tty.borrow().available(),
                 Kind::Master(t) => t.master.as_ref().map_or(0, |m| m.borrow().len()),
                 Kind::File(ino) => c.s.vfs.size(*ino)?.saturating_sub(f.pos.get()) as usize,

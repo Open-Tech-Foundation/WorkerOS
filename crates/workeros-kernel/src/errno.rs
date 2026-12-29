@@ -80,6 +80,10 @@ pub enum Errno {
     Busy = 16,
     /// Result does not fit.
     Range = 34,
+    /// Not a socket.
+    Notsock = 88,
+    /// Unknown socket option.
+    Noprotoopt = 92,
     /// The time limit passed.
     Timedout = 110,
 }
@@ -129,6 +133,8 @@ mod tests {
             (Errno::Child, 10),
             (Errno::Busy, 16),
             (Errno::Range, 34),
+            (Errno::Notsock, 88),
+            (Errno::Noprotoopt, 92),
             (Errno::Timedout, 110),
             (Errno::Noexec, 8),
             (Errno::Nomem, 12),

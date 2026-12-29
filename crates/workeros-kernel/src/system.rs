@@ -9,17 +9,19 @@
 use crate::elf::{self, LoadError};
 use crate::errno::{Errno, SysResult};
 use crate::hosted::{Ended, Hosted};
-use crate::file::{Chan, Files, Kind, OpenFile, Pipe, Terminal, O_RDWR, O_WRONLY};
+use crate::file::{Chan, Files, Kind, OpenFile, Pipe, Terminal, Timer, Watcher, O_RDWR, O_WRONLY};
 use crate::host::{Host, Input, Stream};
+use crate::locks::{Lock, Owner};
+use crate::mapped::SharedFile;
 use crate::mm::{AddressSpace, FramePool, MapKind, Memory, Prot, WordKey, PAGE};
 use crate::signal::{self, Action, AltStack, Default_, Info, Pending};
 use crate::sys;
 use crate::tty::Winsize;
-use crate::vfs::{path, FileType, MemVfs, OpenOptions, Vfs};
+use crate::vfs::{path, FileType, Ino, MemVfs, OpenOptions, Vfs};
 use std::cell::{Cell, RefCell};
 use crate::hash::Hash;
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::rc::Rc;
+use std::rc::{Rc, Weak};
 use workeros_cpu::{Access, BlockCache, Cpu, Exit};
 
 /// Limits and settings, fixed at boot.
@@ -101,6 +103,9 @@ pub(crate) struct Process {
     /// Time on the CPU, own and of collected children.
     pub cpu_ns: u64,
     pub children_ns: u64,
+    /// When `SIGALRM` is due, and the time between repeats: `setitimer`.
+    pub alarm: Option<(u64, u64)>,
+    pub started: u64,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -132,6 +137,8 @@ pub(crate) struct Thread {
     /// On its `svc` instruction, about to repeat a call.
     repeating: bool,
     pub clear_tid: u64,
+    /// Set with `prctl`: at most 15 bytes.
+    pub name: Vec<u8>,
     /// The child we wait for, after `vfork`.
     pub vfork: Option<u32>,
 }
@@ -177,6 +184,12 @@ pub struct System {
     wanted: BTreeSet<Hash>,
     /// Contents that could not be loaded; each fails one call.
     broken: BTreeSet<Hash>,
+    pub(crate) shared_files: BTreeMap<Ino, SharedFile>,
+    /// Files whose last mapping went away.
+    pub(crate) closing: Rc<RefCell<Vec<Ino>>>,
+    pub(crate) locks: Vec<Lock>,
+    pub(crate) timers: Vec<Weak<Timer>>,
+    pub(crate) watchers: Vec<Weak<Watcher>>,
     pub(crate) saved_point: u64,
     pub(crate) save_wanted: bool,
     /// Instructions run by all programs.
@@ -198,7 +211,7 @@ impl System {
     pub fn new(config: Config) -> System {
         let mut vfs = MemVfs::new();
         // These can only fail for lack of space, which a new file system has.
-        for d in ["/bin", "/dev", "/dev/pts", "/proc", "/proc/self", "/proc/self/fd", "/tmp"] {
+        for d in ["/bin", "/dev", "/dev/pts", "/dev/shm", "/proc", "/proc/self", "/proc/self/fd", "/tmp"] {
             let _ = vfs.mkdir(d);
         }
         for (name, _) in DEVICES {
@@ -226,6 +239,11 @@ impl System {
             ended: VecDeque::new(),
             wanted: BTreeSet::new(),
             broken: BTreeSet::new(),
+            shared_files: BTreeMap::new(),
+            closing: Rc::default(),
+            locks: Vec::new(),
+            timers: Vec::new(),
+            watchers: Vec::new(),
             saved_point: 0,
             save_wanted: false,
             executed: 0,
@@ -324,6 +342,8 @@ impl System {
             executed: true,
             cpu_ns: 0,
             children_ns: 0,
+            alarm: None,
+            started: 0,
         };
         let mut t = Thread::new(id, id);
         self.become_image(&mut p, &mut t, image);
@@ -393,7 +413,9 @@ impl System {
             }
             self.poll_host(host);
             let Some(tid) = self.queue.pop_front() else {
-                let until = self.threads.values().filter(|t| t.state != State::Held).filter_map(|t| t.deadline).min();
+                let waits = self.threads.values().filter(|t| t.state != State::Held).filter_map(|t| t.deadline);
+                let until = waits.chain(self.next_timer()).min();
+                self.write_back_all();
                 return Event::Idle { until };
             };
             let Some(mut t) = self.threads.remove(&tid) else { continue };
@@ -404,6 +426,9 @@ impl System {
             }
             let begin = host.monotonic();
             let pid = t.pid;
+            if let Some(p) = self.procs.get_mut(&pid).filter(|p| p.started == 0) {
+                p.started = begin.max(1);
+            }
             if let Some(t) = self.slice(t, host) {
                 let tid = t.tid; // `execve` may have changed it
                 if t.state == State::Ready {
@@ -435,6 +460,7 @@ impl System {
                 space.cache.clear();
             }
             let before = t.cpu.executed;
+            space.mem.absent = None;
             let mut mem = Memory { space: &mut space.mem, pool: &mut self.pool };
             let exit = t.cpu.run(&mut mem, &mut space.cache, limit - before);
             self.executed += t.cpu.executed - before;
@@ -465,6 +491,21 @@ impl System {
                                 Ok(v) => t.cpu.s.x[0] = v,
                                 Err(Stop::Error(e)) => t.cpu.s.x[0] = -(e.raw() as i64) as u64,
                                 _ => {}
+                            }
+                        }
+                    }
+                }
+                Exit::Fault(_) if space.mem.absent.is_some() => {
+                    let addr = space.mem.absent.take().unwrap_or(0);
+                    match self.fill(t.pid, addr) {
+                        Ok(true) => {}
+                        Ok(false) => {
+                            t.state = State::Blocked(vec![Chan::Storage]);
+                            return Some(t);
+                        }
+                        Err(_) => {
+                            if !self.crash(&mut t, exit, host) {
+                                return None;
                             }
                         }
                     }
@@ -510,6 +551,8 @@ impl System {
         } else if host.input_ready() {
             self.wake(Chan::Input);
         }
+        self.report_changes();
+        self.fire_timers(host.monotonic());
         if self.threads.values().any(|t| t.deadline.is_some()) {
             let now = host.monotonic();
             let due = |t: &&mut Thread| t.deadline.is_some_and(|d| d <= now) && t.is_waiting();
@@ -809,6 +852,9 @@ impl System {
         let act = self.procs[&t.pid].actions[n as usize - 1];
         let blocked = t.mask & signal::bit(n) != 0;
         if n != signal::SIGKILL && act.handler > 1 && !blocked {
+            if host.tracing() {
+                host.log(format_args!("[{}] {}: {what} (pc {pc:#x})", t.tid, signal::name(n)));
+            }
             if act.flags & signal::SA_RESETHAND != 0 {
                 if let Some(p) = self.procs.get_mut(&t.pid) {
                     p.actions[n as usize - 1] = Action::default();
@@ -849,12 +895,18 @@ impl System {
         if s.users == 0 {
             Memory { space: &mut s.mem, pool: &mut self.pool }.clear();
             self.spaces.remove(&id);
+            self.close_unmapped();
         }
     }
 
     /// Drop a reference to an open file, closing it if it was the last.
     pub(crate) fn release_file(&mut self, f: Rc<OpenFile>) {
+        let owner = Owner::of(&f);
         let Some(f) = Rc::into_inner(f) else { return };
+        if !self.locks.is_empty() {
+            self.unlock(owner, None);
+        }
+        self.closed(&f);
         let bump = |c: &Cell<u64>| c.set(c.get() + 1);
         match f.kind {
             Kind::File(ino) | Kind::Dir(ino, _) => {
@@ -869,6 +921,16 @@ impl System {
                 p.writers.set(p.writers.get() - 1);
                 bump(&p.changes);
                 self.wake(Chan::Pipe(p.id));
+            }
+            Kind::Socket(s) => {
+                s.stop_reading();
+                s.stop_writing();
+                self.wake(Chan::Pipe(s.rx.id));
+                self.wake(Chan::Pipe(s.tx.id));
+            }
+            Kind::Watcher(w) => {
+                drop(w);
+                self.has_watchers();
             }
             Kind::Terminal(t) => {
                 t.slaves.set(t.slaves.get() - 1);
@@ -887,6 +949,15 @@ impl System {
             }
             _ => {}
         }
+    }
+
+    /// Take a file out of a process. As on Linux, closing any descriptor of a file
+    /// drops the process's record locks on it.
+    pub(crate) fn close_for(&mut self, pid: u32, f: Rc<OpenFile>) {
+        if let (Kind::File(ino), false) = (&f.kind, self.locks.is_empty()) {
+            self.unlock(Owner::Process(pid), Some(*ino));
+        }
+        self.release_file(f);
     }
 
     pub(crate) fn new_pipe(&mut self) -> Rc<Pipe> {
@@ -933,6 +1004,8 @@ impl System {
         let (parent, space, sid, exit_signal) = (p.ppid, p.space, p.sid, p.exit_signal);
         let files = p.files.drain(false);
         let terminal = p.terminal.take();
+        p.alarm = None;
+        self.unlock(Owner::Process(pid), None);
         files.into_iter().for_each(|f| self.release_file(f));
         self.release_space(space);
         self.wake(Chan::Vfork(pid));
@@ -997,7 +1070,8 @@ impl System {
         // Programs see names as they were given; we open the real path.
         let mut name = name.to_string();
         let mut exe = self.program_path(cwd, &name).map_err(LoadError::Memory)?;
-        let mut file = self.read_program(&exe)?;
+        let mut ino = self.program(&exe)?;
+        let mut file = self.read_part(ino, 0, 256)?;
         // `#!` scripts name their interpreter, which may be a script again.
         for depth in 0.. {
             if !file.starts_with(b"#!") {
@@ -1021,18 +1095,18 @@ impl System {
             new.extend(argv.into_iter().skip(1));
             exe = self.program_path(cwd, &interp).map_err(LoadError::Memory)?;
             (argv, name) = (new, interp);
-            file = self.read_program(&exe)?;
+            ino = self.program(&exe)?;
+            file = self.read_part(ino, 0, 256)?;
         }
 
         let mut space = AddressSpace::default();
         let mut build = |s: &mut System| -> Result<Image, LoadError> {
-            let mut mem = Memory { space: &mut space, pool: &mut s.pool };
-            let l = elf::load(&file, &mut mem, elf::PIE_BASE)?;
+            let l = s.load_elf(ino, &mut space, elf::PIE_BASE)?;
             let (mut entry, mut base) = (l.entry, 0);
             if let Some(p) = &l.interp {
-                let file = s.read_program(p)?;
-                let mut mem = Memory { space: &mut space, pool: &mut s.pool };
-                entry = elf::load(&file, &mut mem, elf::INTERP_BASE)?.entry;
+                let p = s.program_path("/", p).map_err(LoadError::Memory)?;
+                let ino = s.program(&p)?;
+                entry = s.load_elf(ino, &mut space, elf::INTERP_BASE)?.entry;
                 base = elf::INTERP_BASE;
             }
             let mut mem = Memory { space: &mut space, pool: &mut s.pool };
@@ -1052,6 +1126,7 @@ impl System {
             Ok(image) => Ok(Image { space, ..image }),
             Err(e) => {
                 Memory { space: &mut space, pool: &mut self.pool }.clear();
+                self.close_unmapped();
                 Err(e)
             }
         }
@@ -1061,18 +1136,43 @@ impl System {
         self.vfs.realpath(&path::normalize(cwd, name))
     }
 
-    fn read_program(&mut self, at: &str) -> Result<Vec<u8>, LoadError> {
+    /// Find a program file that may be run.
+    fn program(&mut self, at: &str) -> Result<Ino, LoadError> {
         let m = self.vfs.stat(at).map_err(LoadError::Memory)?;
         if m.file_type != FileType::File || m.mode & 0o111 == 0 {
             return Err(LoadError::Memory(Errno::Acces));
         }
-        if self.want(self.vfs.missing_for_read(m.ino, 0, m.size)).map_err(LoadError::Memory)? {
+        Ok(m.ino)
+    }
+
+    fn read_part(&mut self, ino: Ino, at: u64, len: u64) -> Result<Vec<u8>, LoadError> {
+        let bad = LoadError::Memory;
+        if self.want(self.vfs.missing_for_read(ino, at, len)).map_err(bad)? {
             return Err(LoadError::NotLoaded);
         }
-        let mut data = vec![0; m.size as usize];
-        let n = self.vfs.read_at(m.ino, 0, &mut data).map_err(LoadError::Memory)?;
+        let mut data = vec![0; self.vfs.size(ino).map_err(bad)?.saturating_sub(at).min(len) as usize];
+        let n = self.vfs.read_at(ino, at, &mut data).map_err(bad)?;
         data.truncate(n);
         Ok(data)
+    }
+
+    fn load_elf(&mut self, ino: Ino, space: &mut AddressSpace, base: u64) -> Result<elf::Loaded, LoadError> {
+        let file = self.keep_open(ino).map_err(LoadError::Memory)?;
+        let (vfs, mut missing) = (&self.vfs, Vec::new());
+        let mut read = |at: u64, len: u64| {
+            missing.extend(vfs.missing_for_read(ino, at, len));
+            if !missing.is_empty() {
+                return Err(LoadError::NotLoaded);
+            }
+            let size = vfs.size(ino).map_err(LoadError::Memory)?;
+            let mut data = vec![0; size.saturating_sub(at).min(len) as usize];
+            vfs.read_at(ino, at, &mut data).map_err(LoadError::Memory)?;
+            Ok(data)
+        };
+        let mut mem = Memory { space, pool: &mut self.pool };
+        let r = elf::load(&mut read, Some(&file), &mut mem, base);
+        self.want(missing).map_err(LoadError::Memory)?;
+        r
     }
 
     /// Replace what a process runs. Its old memory is released.
@@ -1088,6 +1188,7 @@ impl System {
         t.cpu.s.pc = image.entry;
         t.cpu.s.sp = image.sp;
         t.alt = AltStack::default();
+        t.name = p.exe.rsplit('/').next().unwrap_or("").bytes().take(15).collect();
         t.clear_tid = 0;
     }
 }
@@ -1150,6 +1251,8 @@ impl Process {
             executed: false,
             cpu_ns: 0,
             children_ns: 0,
+            alarm: None,
+            started: 0,
         }
     }
 }
@@ -1170,6 +1273,7 @@ impl Thread {
             progress: 0,
             repeating: false,
             clear_tid: 0,
+            name: Vec::new(),
             vfork: None,
         }
     }
@@ -1178,7 +1282,7 @@ impl Thread {
     }
 }
 
-/// Write arguments, environment and auxiliary vector. Returns the stack pointer.
+/// Write arguments, environment and the auxiliary vector. Returns the stack pointer.
 fn build_stack(
     mem: &mut Memory,
     l: &elf::Loaded,
@@ -1198,10 +1302,15 @@ fn build_stack(
     let execfn = put(mem, exe.as_bytes())?;
     let platform = put(mem, b"aarch64")?;
     let random = put(mem, &random)?;
+    // Arguments, then environment, each string right after the one before it, as
+    // on Linux: programs that change their title write over them as one block.
+    let strings: Vec<u8> = argv.iter().chain(env).flat_map(|s| s.iter().chain(&[0])).copied().collect();
+    let mut next = put(mem, &strings)?;
     let mut words = vec![argv.len() as u64];
     for list in [argv, env] {
         for s in list {
-            words.push(put(mem, s)?);
+            words.push(next);
+            next += s.len() as u64 + 1;
         }
         words.push(0);
     }

@@ -12,6 +12,7 @@ Notable changes to the WorkerOS website + live playground, built with the
   pnpm install. Pages no longer need cross-origin isolation headers.
 
 ### Added
+- `grep` and `uname` in the playground.
 - **Playground** (`/playground`): bash and ARM64 programs in a terminal. Add your own
   files, keep them between visits, or reset.
 - A page for unknown addresses.

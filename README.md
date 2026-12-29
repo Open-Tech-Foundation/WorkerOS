@@ -7,10 +7,11 @@
 > A minimal, headless, Unix-like OS for browser workers, designed to run real
 > ARM64 programs unmodified: Node, Python, Go, Rust, Git and shells.
 
-**Status: in development.** dash, bash, our coreutils and Go programs run in
-Chromium, Firefox and WebKit, with processes, threads, signals, pipes, terminals
-and saved files. Node and Python are next. There is no networking yet. The design, plan and progress gates
-are in [SPEC.md](SPEC.md); supported system calls are in
+**Status: in development.** The official ARM64 builds of Node 26 and Python 3.14
+run in Chromium, Firefox and WebKit, as do Go programs, bash, dash and our
+coreutils. They have processes, threads, signals, terminals and saved files. There
+is no networking yet, and Node takes some seconds to start. The design, plan and
+progress gates are in [SPEC.md](SPEC.md); supported system calls are in
 [docs/syscalls.md](docs/syscalls.md).
 
 ## How it works
@@ -30,6 +31,7 @@ are in [SPEC.md](SPEC.md); supported system calls are in
 | `crates/workeros-cli` | Native runner for tests and debugging |
 | `crates/wsh-utils`, `crates/wsh-grep` | Coreutils and `grep` |
 | `packages/workeros` | JavaScript SDK |
+| `images` | Scripts that add Node and Python to a system |
 | `examples/terminal` | bash in a browser tab |
 | `website` | Website |
 
@@ -44,6 +46,7 @@ tsr check          # lint and the wasm build
 tsr test-cpu       # compare random instructions with QEMU
 tsr test-guest     # C, Rust and Go programs, dash and bash
 tsr test-browser   # the same programs in three browsers
+tsr test-runtimes  # Node and Python, natively and in three browsers
 
 tsr demo           # bash in a browser tab, on http://localhost:8080/
 tsr site           # the website, on http://localhost:5173/
@@ -57,6 +60,10 @@ cargo run --release -p workeros-cli -- run ./hello one two
 # Make a small ARM64 system in ./root and open its shell (needs `tsr tools`)
 tests/guest/root.sh root
 cargo run --release -p workeros-cli -- run --root root /bin/bash
+
+# Add Node and Python (downloads the official builds)
+images/runtimes.sh root node python
+cargo run --release -p workeros-cli -- run --root root /usr/local/bin/node
 ```
 
 ## Earlier design

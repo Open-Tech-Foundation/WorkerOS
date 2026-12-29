@@ -19,13 +19,17 @@ run = "pnpm install --frozen-lockfile"
 # --- test ---------------------------------------------------------------------
 
 [tasks.test]
-deps = ["test-rust", "test-sdk"]
+deps = ["test-rust", "test-sdk", "test-grep"]
 
 [tasks.test-rust]
 run = "cargo test --workspace"
 
 [tasks.test-sdk]
 run = "node --test 'packages/workeros/test/*.test.js'"
+
+# Our grep against GNU grep.
+[tasks.test-grep]
+run = "cargo test --manifest-path crates/wsh-grep/Cargo.toml"
 
 # The same tests on the wasm build, which is what ships.
 [tasks.test-wasm]
@@ -45,6 +49,11 @@ run = "tests/guest/run.sh"
 [tasks.test-browser]
 deps = ["tools", "install"]
 run = "tests/browser/run.sh"
+
+# The official ARM64 Node and Python, natively and in the three browsers.
+[tasks.test-runtimes]
+deps = ["tools", "install"]
+run = "tests/browser/runtimes.sh"
 
 [tasks.check]
 deps = ["lint", "wasm"]
