@@ -1,10 +1,12 @@
 #!/bin/sh
 # Build what the playground page loads, in public/os: the SDK, the system and an
-# image with bash, our coreutils and a Go program. Needs Docker, Go and the image:
-# docker build -t workeros-test-tools tests/toolchain
+# image with bash, our coreutils and a Go program. Run it with `tsr site-os`.
+# --if-missing does nothing if they were built before.
 set -eu
 cd "$(dirname "$0")/../.."
 out=website/public/os
+[ "${1:-}" != --if-missing ] || [ ! -e $out/image/index.bin ] || exit 0
+docker image inspect workeros-test-tools >/dev/null 2>&1 || docker build -q -t workeros-test-tools tests/toolchain
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 

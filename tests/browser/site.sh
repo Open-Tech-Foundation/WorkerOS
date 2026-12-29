@@ -1,16 +1,13 @@
 #!/bin/sh
 # Test website/dist in Chromium, Firefox and WebKit: site.sh [SCREENSHOT_FOLDER]
-# Needs Docker, npm and a finished build (`tsr website`).
+# Run it with `tsr site-test`, after `tsr site-build`. Needs Docker.
 set -eu
 cd "$(dirname "$0")/../.."
-version=1.60.0
-driver=target/browser-$version
-[ -e website/dist/os/image/index.bin ] || { echo "build the website first: tsr website" >&2; exit 1; }
-[ -d $driver/node_modules/playwright-core ] ||
-  npm install --silent --no-save --ignore-scripts --prefix $driver playwright-core@$version
+version=$(node -p "require('./tests/browser/node_modules/playwright-core/package.json').version")
+[ -e website/dist/os/image/index.bin ] || { echo "build the website first: tsr site-build" >&2; exit 1; }
 shots=${1:-$(mktemp -d)}
 mkdir -p "$shots"
-tar -cf - -C "$PWD/tests/browser" site.mjs server.mjs -C "$PWD/website" dist -C "$PWD/$driver" node_modules |
+tar -chf - -C "$PWD/tests/browser" site.mjs server.mjs node_modules/playwright-core -C "$PWD/website" dist |
   docker run --rm -i --init --ipc=host --network none mcr.microsoft.com/playwright:v$version-noble sh -c '
     mkdir -p /t/shots && cd /t && tar xf - &&
     for b in chromium firefox webkit; do (node site.mjs $b dist shots >&2 || touch failed) & done

@@ -1,0 +1,3 @@
+# `tsr test-wasm` runs the tests on the wasm build with Node.
+[target.wasm32-wasip1]
+runner = "tests/toolchain/wasi-run.mjs"

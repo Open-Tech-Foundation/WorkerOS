@@ -1,0 +1,5 @@
+# website/ has its own install, on the published AFW packages.
+packages:
+  - "packages/*"
+  - "examples/*"
+  - "tests/browser"

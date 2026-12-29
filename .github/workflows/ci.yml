@@ -7,7 +7,7 @@ on:
 
 jobs:
   engine:
-    name: Engine (lint, native tests, wasm build)
+    name: Lint, engine and SDK tests, wasm build
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -16,16 +16,16 @@ jobs:
           components: clippy
           targets: wasm32-unknown-unknown,wasm32-wasip1
       - uses: Swatinem/rust-cache@v2
-      - run: cargo clippy --workspace --all-targets -- -D warnings
-      - run: cargo test --workspace
-      - run: cargo build -p workeros-wasm --release --target wasm32-unknown-unknown
       - uses: actions/setup-node@v4
         with:
-          node-version: 22
-      # The same tests on the wasm build, which is what ships.
-      - run: cargo test --release -p workeros-cpu -p workeros-kernel --target wasm32-wasip1
-        env:
-          CARGO_TARGET_WASM32_WASIP1_RUNNER: node --no-warnings ${{ github.workspace }}/tests/toolchain/wasi-run.mjs
+          node-version: 24
+      - name: Install tsr
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/tsr/main/install.sh | bash
+          echo "$HOME/.tsr/bin" >> "$GITHUB_PATH"
+      - run: tsr check
+      - run: tsr test
+      - run: tsr test-wasm
 
   qemu:
     name: Compare with QEMU, test in browsers
@@ -44,13 +44,21 @@ jobs:
         with:
           go-version: '1.24'
           cache: false
-      - run: docker build -t workeros-test-tools tests/toolchain
+      - uses: pnpm/action-setup@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+      - name: Install tsr
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/Open-Tech-Foundation/tsr/main/install.sh | bash
+          echo "$HOME/.tsr/bin" >> "$GITHUB_PATH"
+      - run: tsr tools
       # A different seed on every run, printed so that a failure can be repeated.
       - run: tests/toolchain/cpudiff.sh 400000 $((GITHUB_RUN_NUMBER * 1000000))
-      - run: tests/guest/run.sh
+      - run: tsr test-guest
         env:
           KEEP: ${{ runner.temp }}/guest
-      - run: tests/browser/run.sh
+      - run: tsr test-browser
         env:
           GUEST: ${{ runner.temp }}/guest
 
@@ -67,13 +75,3 @@ jobs:
             crates/wsh-grep
       - run: cargo build --locked --manifest-path crates/wsh-utils/Cargo.toml
       - run: cargo build --locked --manifest-path crates/wsh-grep/Cargo.toml
-
-  sdk:
-    name: SDK tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
-        with:
-          node-version: 22
-      - run: node --test 'packages/workeros/test/*.test.js'

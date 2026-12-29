@@ -23,9 +23,6 @@ node_modules/
 #  option (not recommended) you can uncomment the following to ignore the entire idea folder.
 #.idea/
 
-# Local cache from the first design's Node tests; safe to delete
-.node-compat/
-
 # Package and website build output
 packages/*/dist/
 website/dist/

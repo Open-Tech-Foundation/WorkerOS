@@ -35,32 +35,28 @@ are in [SPEC.md](SPEC.md); supported system calls are in
 
 ## Develop
 
-```sh
-cargo test --workspace
-cargo clippy --workspace --all-targets -- -D warnings
-cargo build -p workeros-wasm --release --target wasm32-unknown-unknown
+Tasks run with [tsr](https://tsr.opentechf.org) and JavaScript packages install with
+pnpm. Tasks that run ARM64 programs need Docker and Go.
 
-# Run an ARM64 program
+```sh
+tsr test           # kernel, CPU and SDK tests
+tsr check          # lint and the wasm build
+tsr test-cpu       # compare random instructions with QEMU
+tsr test-guest     # C, Rust and Go programs, dash and bash
+tsr test-browser   # the same programs in three browsers
+
+tsr demo           # bash in a browser tab, on http://localhost:8080/
+tsr site           # the website, on http://localhost:5173/
+```
+
+`tsr --list` shows all tasks. To run a program without a browser:
+
+```sh
 cargo run --release -p workeros-cli -- run ./hello one two
 
-# Make a small ARM64 system in ./root and open its shell (needs the image below)
+# Make a small ARM64 system in ./root and open its shell (needs `tsr tools`)
 tests/guest/root.sh root
 cargo run --release -p workeros-cli -- run --root root /bin/bash
-```
-
-Try it in a browser (needs the image below, Node and npm):
-
-```sh
-examples/terminal/run.sh    # then open http://localhost:8080/
-```
-
-Comparing with QEMU and Linux needs Docker and Go:
-
-```sh
-docker build -t workeros-test-tools tests/toolchain
-tests/toolchain/cpudiff.sh 400000 1   # random instructions
-tests/guest/run.sh                    # C, Rust and Go programs, dash and bash
-tests/browser/run.sh                  # the same programs in three browsers
 ```
 
 ## Earlier design

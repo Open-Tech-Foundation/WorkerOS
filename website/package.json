@@ -5,11 +5,6 @@
   "type": "module",
   "description": "WorkerOS website, built with AFW.",
   "packageManager": "pnpm@12.5.1",
-  "scripts": {
-    "dev": "esdev start",
-    "build": "esdev build",
-    "preview": "esdev preview"
-  },
   "dependencies": {
     "@opentf/afw": "0.46.0",
     "@opentf/afw-docs": "0.45.0",

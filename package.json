@@ -4,7 +4,5 @@
   "private": true,
   "description": "WorkerOS monorepo: the engine (Rust), the JS SDK and the website.",
   "license": "Apache-2.0",
-  "workspaces": [
-    "packages/workeros"
-  ]
+  "packageManager": "pnpm@12.5.1"
 }

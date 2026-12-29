@@ -1,10 +1,10 @@
 #!/bin/sh
 # Test the browser build in Chromium, Firefox and WebKit: run.sh [BROWSER...]
-# Needs Docker and what tests/guest/run.sh needs. GUEST=dir reuses the programs that
+# Run it with `tsr test-browser`, which prepares what it needs. GUEST=dir reuses the programs that
 # `KEEP=dir tests/guest/run.sh` made, instead of running it first.
 set -eu
 cd "$(dirname "$0")/../.."
-version=1.60.0
+version=$(node -p "require('./tests/browser/node_modules/playwright-core/package.json').version")
 dir=$(mktemp -d)
 trap 'rm -rf "$dir"' EXIT
 
@@ -26,16 +26,13 @@ trap 'rm -rf "$dir"' EXIT
   cargo run -q --release -p workeros-cli -- image "$dir/root" "$dir/image"
 ) || exit 1 &
 packages/workeros/build.sh &
-driver=target/browser-$version
-[ -d $driver/node_modules/playwright-core ] ||
-  npm install --silent --no-save --ignore-scripts --prefix $driver playwright-core@$version &
 wait
 [ -e "$dir/image/index.bin" ] || exit 1
 
-mkdir -p "$dir/run/sdk"
-cp tests/browser/* "$dir/run/"
+mkdir -p "$dir/run/sdk" "$dir/run/node_modules"
+cp tests/browser/*.* "$dir/run/"
 cp -r packages/workeros/src packages/workeros/workeros.wasm "$dir/run/sdk/"
-cp -r $driver/node_modules "$dir/run/"
+cp -rL tests/browser/node_modules/playwright-core "$dir/run/node_modules/"
 mv "$dir/image" "$dir/web" "$dir/run/"
 [ $# -gt 0 ] || set -- chromium firefox webkit
 tar -C "$dir/run" -cf - . | docker run --rm -i --init --ipc=host --network none \
