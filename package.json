@@ -5,12 +5,6 @@
   "description": "WorkerOS monorepo: the engine (Rust), the JS SDK and the website.",
   "license": "Apache-2.0",
   "workspaces": [
-    "packages/workeros",
-    "website"
-  ],
-  "trustedDependencies": [
-    "@opentf/web-compiler",
-    "esbuild",
-    "@tailwindcss/oxide"
+    "packages/workeros"
   ]
 }

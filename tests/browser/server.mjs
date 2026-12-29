@@ -13,6 +13,7 @@ export function serve(port, folders, log = () => {}) {
       const url = new URL(req.url, "http://localhost");
       let path = normalize(decodeURIComponent(url.pathname));
       if (path.endsWith("/")) path += "index.html";
+      else if (!extname(path)) path += "/index.html"; // as static hosts do
       const [prefix, dir] = folders.find(([p]) => path.startsWith(p)) ?? [];
       if (!dir) throw 0;
       const file = join(dir, path.slice(prefix.length));

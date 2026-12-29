@@ -1,37 +1,28 @@
-import "@opentf/web-docs";
-import { router } from "@opentf/web";
-import { Navbar } from "@opentf/web-docs";
-import config from "../otfw.config.js";
+import { Navbar } from "@opentf/afw-docs";
+import config from "../afw.config.js";
 
-export default function RootLayout({ children }) {
-  // Two routes render without the marketing shell: /docs supplies its own full
-  // chrome via DocsLayout (avoiding a double navbar), and /playground is a
-  // full-viewport desktop that owns the whole screen. Everything else gets the
-  // shared navbar + footer. The check lives inside the returned JSX (not an early
-  // return) so client-side navigation reactively swaps chrome.
-  const isBare = $derived(
-    router.pathname.startsWith("/docs") || router.pathname.startsWith("/playground"),
-  );
+export const metadata = {
+  titleTemplate: "%s | WorkerOS",
+  description: "A small Unix-like OS for browser workers. Runs real ARM64 programs, unmodified, inside a web page.",
+  openGraph: { siteName: "WorkerOS", type: "website" },
+};
 
-  return isBare ? (
-    <>{children}</>
-  ) : (
+export default function RootLayout(props) {
+  return (
     <div class="app">
       <Navbar config={config.docs} />
 
-      <main class="main">{children}</main>
+      <main class="main">{props.children}</main>
 
       <footer class="footer">
         <div class="container footer-inner">
-          <span>
-            <a href="https://opentechf.org" target="_blank" rel="noreferrer">
-              Open Tech Foundation
-            </a>
-          </span>
+          <a href="https://opentechf.org" target="_blank" rel="noreferrer">
+            Open Tech Foundation
+          </a>
           <span>
             Built with{" "}
-            <a href="https://web.opentechf.org/" target="_blank" rel="noreferrer">
-              OTF Web
+            <a href="https://afw.opentechf.org/" target="_blank" rel="noreferrer">
+              AFW
             </a>
           </span>
         </div>

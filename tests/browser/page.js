@@ -1,5 +1,5 @@
 // Tests that run in a page. run.mjs calls `tests.NAME()` in each browser.
-import { boot } from "/sdk/src/index.js";
+import { boot, deleteSaved } from "/sdk/src/index.js";
 
 const equal = (got, want, what) => {
   const [a, b] = [got, want].map((v) => JSON.stringify(v));
@@ -197,7 +197,7 @@ globalThis.tests = {
   /** Run before a reload, and `saved` after it. */
   async "saving, before a reload"() {
     if (noStorage()) return noStorage();
-    await rejects(boot({ persist: "../x" }), "persist: use letters, digits, '.', '_' and '-' only", "bad name");
+    await rejects(boot({ persist: "../x" }), "EINVAL", "bad name");
     const os = await boot({ image: "/image", persist: "test" });
     const script = `mkdir -p /work/d && cd /work && for i in 1 2 3 4 5; do echo "file $i" > d/$i; done
       ln d/1 hard; ln -s d/2 soft; seq 1 30000 > big; echo changed > /etc/motd; rm /etc/removed; chmod 700 d/3; echo x > /tmp/t`;
@@ -205,7 +205,8 @@ globalThis.tests = {
     // `dd conv=fsync` returns only when the file is saved: the page may go away at once.
     const r = await os.exec("dd", ["of=/work/synced", "conv=fsync"], { input: "safe" });
     equal(r.code, 0, `dd: ${r.stderr}`);
-    await rejects(boot({ image: "/image", persist: "test" }), 'the saved system "test" is already in use, perhaps in another tab', "second use");
+    await rejects(boot({ image: "/image", persist: "test" }), "EBUSY", "second use");
+    await rejects(deleteSaved("test"), "EBUSY", "deleting while in use");
     // Not saved explicitly, and no shutdown.
   },
   async "saving, after a reload"() {
@@ -235,6 +236,11 @@ globalThis.tests = {
     os = await boot({ image: "/image", persist: "test" });
     equal(await run(check), want, "after compaction and a restart");
     const { usage } = await navigator.storage.estimate();
+    await os.shutdown();
+    await deleteSaved("test");
+    await deleteSaved("test"); // nothing there is not an error
+    os = await boot({ image: "/image", persist: "test" });
+    await rejects(os.fs.stat("/work"), "ENOENT", "after deleting");
     await os.shutdown();
     return `${Math.round((usage ?? 0) / 1024)} KiB stored`;
   },

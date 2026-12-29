@@ -1,11 +1,20 @@
 # Changelog — workeros-website
 
 Notable changes to the WorkerOS website + live playground, built with the
-[OTF Web](https://web.opentechf.org/) framework. Format:
+[AFW](https://afw.opentechf.org/) framework. Format:
 [Keep a Changelog](https://keepachangelog.com/en/1.1.0/). Private app, unversioned
 — see **Unreleased**.
 
 ## [Unreleased]
+
+### Changed
+- Moved from OTF Web to AFW 0.46, its new name, built with esdev. The site has its own
+  pnpm install. Pages no longer need cross-origin isolation headers.
+
+### Added
+- **Playground** (`/playground`): bash and ARM64 programs in a terminal. Add your own
+  files, keep them between visits, or reset.
+- A page for unknown addresses.
 
 ### Removed
 - The live playground and the docs for the first design. The site now describes

@@ -1,5 +1,5 @@
 # Tools for building ARM64 test programs and checking results against QEMU.
-# Used only for testing: nothing from this image ships with WorkerOS.
+# Used for testing. The website's playground also takes its shells and glibc from here.
 FROM debian:trixie-slim AS tools
 RUN apt-get update && apt-get install -y --no-install-recommends \
       gcc-aarch64-linux-gnu libc6-dev-arm64-cross qemu-user make wget ca-certificates \

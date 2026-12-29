@@ -3,12 +3,21 @@
   "private": true,
   "version": "0.1.0",
   "type": "module",
-  "description": "WorkerOS website, built with the OTF Web framework.",
+  "description": "WorkerOS website, built with AFW.",
+  "packageManager": "pnpm@12.5.1",
+  "scripts": {
+    "dev": "esdev start",
+    "build": "esdev build",
+    "preview": "esdev preview"
+  },
   "dependencies": {
-    "@opentf/web": "0.20.0",
-    "@opentf/web-docs": "0.17.0"
+    "@opentf/afw": "0.46.0",
+    "@opentf/afw-docs": "0.45.0",
+    "@xterm/addon-fit": "0.11.0",
+    "@xterm/xterm": "6.0.0"
   },
   "devDependencies": {
-    "@opentf/web-cli": "1.18.0"
+    "@opentf/afw-cli": "1.45.0",
+    "@opentf/esdev-plugin-afw": "0.17.0"
   }
 }

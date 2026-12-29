@@ -1,0 +1,14 @@
+{
+  "plugins": [
+    { "module": "@opentf/esdev-plugin-afw", "options": { "appDir": "app", "brokenLinks": "error" } },
+    { "module": "@opentf/afw-docs/build", "export": "afwDocsPlugin", "options": { "appDir": "app" } }
+  ],
+  "build": {
+    "targets": {
+      "web": { "entry": "index.html", "outDir": "dist", "assets": ["public"] }
+    }
+  },
+  "dev": {
+    "servers": { "web": { "port": 5173 } }
+  }
+}

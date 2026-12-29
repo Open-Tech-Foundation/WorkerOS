@@ -4,7 +4,8 @@
 #   tsr qemu      compare the CPU and guest programs with QEMU (needs Docker)
 #   tsr browser   run the guest programs in three browsers (needs Docker)
 #   tsr check     lint, plus the wasm build
-#   tsr website   build the website
+#   tsr website   build the website and its playground (needs Docker, Go and esdev)
+#   tsr website:test   test the built website in three browsers
 
 [workspace]
 members = ["packages/*", "website"]
@@ -27,6 +28,9 @@ run = "docker build -t workeros-test-tools tests/toolchain && tests/browser/run.
 [tasks.check]
 run = "cargo clippy --workspace --all-targets -- -D warnings && cargo build -p workeros-wasm --release --target wasm32-unknown-unknown"
 
+[tasks."website:test"]
+run = "tests/browser/site.sh"
+
 [tasks.website]
 dir = "website"
-run = "otfw build --ssg"
+run = "tools/playground.sh && pnpm install --frozen-lockfile && esdev build"

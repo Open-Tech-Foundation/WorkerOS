@@ -355,7 +355,7 @@ Everything stays available in Git under the tag `v0-js-runtime`.
 | `packages/workeros-desktop`, `playground` | `examples/terminal` |
 | Old design documents, `ci/grep-gate.sh` | This spec |
 
-`website` stays, but its playground stays disabled until it is rebuilt on the SDK, and its docs are rewritten.
+`website` stays, now on AFW, with a playground built on the SDK.
 
 ## 13. Plan
 

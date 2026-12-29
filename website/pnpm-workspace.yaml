@@ -1,0 +1,6 @@
+# The website has its own install, apart from the rest of the repository.
+packages:
+  - "."
+
+allowBuilds:
+  '@opentf/afw-compiler': false

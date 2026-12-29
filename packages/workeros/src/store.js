@@ -20,15 +20,32 @@ const COMPACT_ABOVE = 32 << 20;
 
 export const hex = (b) => Array.from(b, (x) => x.toString(16).padStart(2, "0")).join("");
 
+const failure = (code, message) => Object.assign(new Error(message), { code });
+
+/** The folder that holds a saved system. */
+async function folder(name) {
+  if (!/^[\w.-]{1,100}$/.test(name) || /^\.+$/.test(name)) {
+    throw failure("EINVAL", "persist: use letters, digits, '.', '_' and '-' only");
+  }
+  if (!navigator.storage?.getDirectory) throw failure("ENOTSUP", "this browser cannot save files here (no OPFS)");
+  const root = await navigator.storage.getDirectory();
+  return root.getDirectoryHandle("workeros", { create: true });
+}
+
+/** Delete a saved system. It must not be in use. */
+export async function deleteSaved(name) {
+  try {
+    await (await folder(name)).removeEntry(name, { recursive: true });
+  } catch (e) {
+    if (e.name === "NoModificationAllowedError") throw failure("EBUSY", `the saved system "${name}" is in use`);
+    if (e.name !== "NotFoundError") throw e;
+  }
+}
+
 export class Store {
   /** `hash` computes a SHA-256 synchronously. */
   static async open(name, hash) {
-    if (!/^[\w.-]{1,100}$/.test(name) || /^\.+$/.test(name)) {
-      throw new Error("persist: use letters, digits, '.', '_' and '-' only");
-    }
-    if (!navigator.storage?.getDirectory) throw new Error("this browser cannot save files here (no OPFS)");
-    let dir = await navigator.storage.getDirectory();
-    for (const part of ["workeros", name]) dir = await dir.getDirectoryHandle(part, { create: true });
+    const dir = await (await folder(name)).getDirectoryHandle(name, { create: true });
     const files = [];
     try {
       for (const file of ["a", "b"]) {
@@ -38,7 +55,7 @@ export class Store {
     } catch (e) {
       for (const f of files) f.close();
       if (e.name === "NoModificationAllowedError" || e.name === "InvalidStateError") {
-        throw new Error(`the saved system "${name}" is already in use, perhaps in another tab`);
+        throw failure("EBUSY", `the saved system "${name}" is already in use, perhaps in another tab`);
       }
       throw e;
     }

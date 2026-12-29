@@ -1,6 +1,8 @@
 // The page's side of WorkerOS: see SPEC.md §8. It holds no system state, only
 // messages to and from the worker in engine.js.
 
+export { deleteSaved } from "./store.js";
+
 /** How a request to the system failed. `code` is a name such as "ENOENT". */
 export class WorkerOSError extends Error {
   constructor({ message, code }) {

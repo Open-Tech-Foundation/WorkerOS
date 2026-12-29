@@ -1,0 +1,281 @@
+---
+lockfileVersion: '9.0'
+
+importers:
+
+  .:
+    configDependencies: {}
+    packageManagerDependencies:
+      pnpm:
+        specifier: 12.5.1
+        version: 12.5.1
+
+packages:
+
+  '@pnpm/exe.android-arm64@12.5.1':
+    resolution: {integrity: sha512-6LGBmQuDzUmgpHSuy+haG0jrmkwFNa4EuShDZqK3cIBv4Wfb75CzjJmowkzr+iJg40vnBKMQ62t4Ko6mwsId7A==}
+    cpu: [arm64]
+    os: [android]
+
+  '@pnpm/exe.android-x64@12.5.1':
+    resolution: {integrity: sha512-091oCltP3Rx89yxL1Wh5rXkUXEyFzyxIzSHKRFDyDFlQkb8Ox8FaDcm+M8PNkMyqnLA+qeGOLzY7Rjj9izl1Ww==}
+    cpu: [x64]
+    os: [android]
+
+  '@pnpm/exe.darwin-arm64@12.5.1':
+    resolution: {integrity: sha512-r1vEMQPVjRexZMyL2HonxJoo3+nuB/+G+tg+f2PK6faRdXX1TDwevKXOxJAfqlPInTy6W/pm912+s+m0NcR4BQ==}
+    cpu: [arm64]
+    os: [darwin]
+
+  '@pnpm/exe.darwin-x64@12.5.1':
+    resolution: {integrity: sha512-YHwI1g2B+Y2cAEylOR31r781GWijdJL7Gy7TEn/ZpZ5v/Cuwp5/Pz0EFCgo0M2MKLafAbL/laUMGvOpAdnerAw==}
+    cpu: [x64]
+    os: [darwin]
+
+  '@pnpm/exe.freebsd-x64@12.5.1':
+    resolution: {integrity: sha512-sFUMHiYFs6q5syFwgaVppzhQSmqnXoJIz/YwTXIOXTDE76ndIpTRpDGAnBCBKjsaEBnqjJA/2l6hpJcNDNoMiA==}
+    cpu: [x64]
+    os: [freebsd]
+
+  '@pnpm/exe.linux-arm64-musl@12.5.1':
+    resolution: {integrity: sha512-zupuxYZBuBEGjUz805/4/Asq01UNziFADANt8yp+LdUjU9bbMa3xY78Bx1PsGDqBy7aiad4sdUMK8ZxH4n4gmQ==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [musl]
+
+  '@pnpm/exe.linux-arm64@12.5.1':
+    resolution: {integrity: sha512-6hbMWW2/eQo1b5wvQPe/ndLHVTH88Rav6N+ffD4/h6IuFMjWCgasFYYsFv0GrvpqREAx3SwmZSvli+0NFXqbxA==}
+    cpu: [arm64]
+    os: [linux]
+    libc: [glibc]
+
+  '@pnpm/exe.linux-ppc64@12.5.1':
+    resolution: {integrity: sha512-Gg3maDzaE/ZFMV9HIx/BwMN0Y6QbEs13URfxmiYHtKjjLAs5wEQZRMUP87YNLYO7cNaEfbM8GRbS9vPosyD9Gw==}
+    cpu: [ppc64]
+    os: [linux]
+    libc: [glibc]
+
+  '@pnpm/exe.linux-riscv64@12.5.1':
+    resolution: {integrity: sha512-6fgWxXYMBMsWQ8DAiRevscX4QZQjwh+FsyCj8ZOk8pMXvqeq84MqBLCmS6KckvnbdqJ+HlSVQ7fs/kd0ldwfhA==}
+    cpu: [riscv64]
+    os: [linux]
+    libc: [glibc]
+
+  '@pnpm/exe.linux-s390x@12.5.1':
+    resolution: {integrity: sha512-nzMZruRvxDhEfYUhzu+7EmM39+82Dgagc/6hPFPqGqzXNGcIG0anuxbUxfeNtI64SHt91KuuYUmCB/inlM+Pag==}
+    cpu: [s390x]
+    os: [linux]
+    libc: [glibc]
+
+  '@pnpm/exe.linux-x64-musl@12.5.1':
+    resolution: {integrity: sha512-kHCbegdTNHpzmPtUD4S5fqkVkqgdQR47spF9p2VPP3dIIkZl6Ytk8w0vhlAsAGgge8FmucfwX+vvPKgm0NtOCQ==}
+    cpu: [x64]
+    os: [linux]
+    libc: [musl]
+
+  '@pnpm/exe.linux-x64@12.5.1':
+    resolution: {integrity: sha512-3PkUBYo5z4dgtlnTNIFj7QGpcDUAuqXz9WGVigPDCeccEnhGiRkWmA5102TmYJHtwJP3LfmE+ZF9PGeWhn8p9Q==}
+    cpu: [x64]
+    os: [linux]
+    libc: [glibc]
+
+  '@pnpm/exe.win32-arm64@12.5.1':
+    resolution: {integrity: sha512-49NvjZIXHly56/PLoEDD7VphbO4N8dwMXoApElDFCpVGDNGeKlwlib1tXtnpTF6i2/XIsAj7GgatHB5KHXgBnA==}
+    cpu: [arm64]
+    os: [win32]
+
+  '@pnpm/exe.win32-x64@12.5.1':
+    resolution: {integrity: sha512-ePUmQFPAPJFNMwg1lelDx2PdjHqYRiF0yfg5e6qeDbPNOu97QNo557Ru/SxmCrmt8ydQWNuZXWpdEp019md5vw==}
+    cpu: [x64]
+    os: [win32]
+
+  pnpm@12.5.1:
+    resolution: {integrity: sha512-4/MFvHhKK8ifWtO2E4iJRw+ujSr182thIW7JHCw9ZAiXdfneOKrDMQROpA8kXLDVZmOS399lgk4ZB+9qLGLeXw==}
+    engines: {node: '>=18.*'}
+    hasBin: true
+
+snapshots:
+
+  '@pnpm/exe.android-arm64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.android-x64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.darwin-arm64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.darwin-x64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.freebsd-x64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.linux-arm64-musl@12.5.1':
+    optional: true
+
+  '@pnpm/exe.linux-arm64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.linux-ppc64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.linux-riscv64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.linux-s390x@12.5.1':
+    optional: true
+
+  '@pnpm/exe.linux-x64-musl@12.5.1':
+    optional: true
+
+  '@pnpm/exe.linux-x64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.win32-arm64@12.5.1':
+    optional: true
+
+  '@pnpm/exe.win32-x64@12.5.1':
+    optional: true
+
+  pnpm@12.5.1:
+    optionalDependencies:
+      '@pnpm/exe.android-arm64': 12.5.1
+      '@pnpm/exe.android-x64': 12.5.1
+      '@pnpm/exe.darwin-arm64': 12.5.1
+      '@pnpm/exe.darwin-x64': 12.5.1
+      '@pnpm/exe.freebsd-x64': 12.5.1
+      '@pnpm/exe.linux-arm64': 12.5.1
+      '@pnpm/exe.linux-arm64-musl': 12.5.1
+      '@pnpm/exe.linux-ppc64': 12.5.1
+      '@pnpm/exe.linux-riscv64': 12.5.1
+      '@pnpm/exe.linux-s390x': 12.5.1
+      '@pnpm/exe.linux-x64': 12.5.1
+      '@pnpm/exe.linux-x64-musl': 12.5.1
+      '@pnpm/exe.win32-arm64': 12.5.1
+      '@pnpm/exe.win32-x64': 12.5.1
+
+---
+lockfileVersion: '9.0'
+
+settings:
+  autoInstallPeers: true
+  excludeLinksFromLockfile: false
+
+importers:
+
+  .:
+    dependencies:
+      '@opentf/afw':
+        specifier: 0.46.0
+        version: 0.46.0
+      '@opentf/afw-docs':
+        specifier: 0.45.0
+        version: 0.45.0(@opentf/afw@0.46.0)
+      '@xterm/addon-fit':
+        specifier: 0.11.0
+        version: 0.11.0
+      '@xterm/xterm':
+        specifier: 6.0.0
+        version: 6.0.0
+    devDependencies:
+      '@opentf/afw-cli':
+        specifier: 1.45.0
+        version: 1.45.0(@opentf/afw@0.46.0)
+      '@opentf/esdev-plugin-afw':
+        specifier: 0.17.0
+        version: 0.17.0(@opentf/afw@0.46.0)
+
+packages:
+
+  '@opentf/afw-build@0.10.0':
+    resolution: {integrity: sha512-zf4KhqfEDaX2+X3R3mFRUXYqRDzhHgrTZLOB1FEAJDW3GIjP1QyvA2IASOuYquOQIR0RSkXf53u4G6RRy2ulYA==}
+
+  '@opentf/afw-cli@1.45.0':
+    resolution: {integrity: sha512-AGJHVRaFhYXbIMot1ioIcUEtakfim2ABP4AiqW/r+K/J+tyS6k689hqHzl6UuOrMMBjugxRVhZ1kxyJzoEA1+g==}
+    engines: {esdev: '>=0.16.0'}
+    peerDependencies:
+      '@opentf/afw': 0.46.0
+
+  '@opentf/afw-compiler@0.32.0':
+    resolution: {integrity: sha512-Ycy3CjCAkwJ9xhzVi5t83XOqiKmhZyRcJj0PXJ5ZtDbPaMoXOcw4alHR+dMlHGFfVNNV476eXarkBXSP9rDrFA==}
+    engines: {esdev: '>=0.16.0', node: '>=22'}
+
+  '@opentf/afw-docs@0.45.0':
+    resolution: {integrity: sha512-OYVH9vYirWOwvnSeWXloe0CxBZIXVGemRDlbJNeGHt1Ii/Ta+69xg53MqbB/IZFC8jF/A+lnvHz873b0/OM1uw==}
+    peerDependencies:
+      '@opentf/afw': ^0.46.0
+
+  '@opentf/afw-ui@0.5.0':
+    resolution: {integrity: sha512-vz7RdXZe/1c+VnQd6mWxZ9NMYx/1vFthVP/UN6yC4ZznJu1pQrtGWQBMhf4giPRyA4hmjsckJPOpRO/jizFqCw==}
+    peerDependencies:
+      '@opentf/afw': ^0.46.0
+
+  '@opentf/afw@0.46.0':
+    resolution: {integrity: sha512-jZDfn7BbLNtHshaNQidrWEdK0LDJQkXsWxfDkI2f2+P+Iqu8u8LAtX/J1dv0Mf/9FzwWT2El5sOcg8f2gpygmQ==}
+
+  '@opentf/esdev-plugin-afw@0.17.0':
+    resolution: {integrity: sha512-DIePTShQrSIGBXXipClYFDaWaaWm7DvAbxkM7iTDLdKg1dXuiSweLhcrr4OKen1+yBWEThu2apWUkwcABnwP9w==}
+    engines: {esdev: '>=0.16.0'}
+    peerDependencies:
+      '@opentf/afw': 0.46.0
+
+  '@opentf/serialize@0.1.0':
+    resolution: {integrity: sha512-kRyYKuQHahHpVMfX1QtxohJuEd/iUkp9VYYUT3w/Oo64K+ONmvx3JB/nFJALHwfDsWKfmDIBMHBUULBWdltaog==}
+
+  '@opentf/std@0.21.0':
+    resolution: {integrity: sha512-HA+Y2j+k5Efqjmi+OTcZSCFNdXr8W1QdhGbfRGI5GNVciNRZqXCXE8A/dF4uF4568qkwCtEYaZM4lK/4jrMh6w==}
+    engines: {node: '>=20.0.0'}
+
+  '@opentf/syntax-highlighter@0.5.0':
+    resolution: {integrity: sha512-pvi9s9DZjqt3o+ufnp66TK4ZDGpf/Mdax7+29nNmp7g8sr5M3yB80smBYmZ0mGdijpxDNUGT/eY8kfapS02P5Q==}
+
+  '@xterm/addon-fit@0.11.0':
+    resolution: {integrity: sha512-jYcgT6xtVYhnhgxh3QgYDnnNMYTcf8ElbxxFzX0IZo+vabQqSPAjC3c1wJrKB5E19VwQei89QCiZZP86DCPF7g==}
+
+  '@xterm/xterm@6.0.0':
+    resolution: {integrity: sha512-TQwDdQGtwwDt+2cgKDLn0IRaSxYu1tSUjgKarSDkUM0ZNiSRXFpjxEsvc/Zgc5kq5omJ+V0a8/kIM2WD3sMOYg==}
+
+snapshots:
+
+  '@opentf/afw-build@0.10.0': {}
+
+  '@opentf/afw-cli@1.45.0(@opentf/afw@0.46.0)':
+    dependencies:
+      '@opentf/afw': 0.46.0
+      '@opentf/afw-build': 0.10.0
+      '@opentf/esdev-plugin-afw': 0.17.0(@opentf/afw@0.46.0)
+
+  '@opentf/afw-compiler@0.32.0': {}
+
+  '@opentf/afw-docs@0.45.0(@opentf/afw@0.46.0)':
+    dependencies:
+      '@opentf/afw': 0.46.0
+      '@opentf/afw-compiler': 0.32.0
+      '@opentf/afw-ui': 0.5.0(@opentf/afw@0.46.0)
+      '@opentf/syntax-highlighter': 0.5.0
+
+  '@opentf/afw-ui@0.5.0(@opentf/afw@0.46.0)':
+    dependencies:
+      '@opentf/afw': 0.46.0
+      '@opentf/std': 0.21.0
+
+  '@opentf/afw@0.46.0':
+    dependencies:
+      '@opentf/serialize': 0.1.0
+
+  '@opentf/esdev-plugin-afw@0.17.0(@opentf/afw@0.46.0)':
+    dependencies:
+      '@opentf/afw': 0.46.0
+      '@opentf/afw-build': 0.10.0
+      '@opentf/afw-compiler': 0.32.0
+
+  '@opentf/serialize@0.1.0': {}
+
+  '@opentf/std@0.21.0': {}
+
+  '@opentf/syntax-highlighter@0.5.0': {}
+
+  '@xterm/addon-fit@0.11.0': {}
+
+  '@xterm/xterm@6.0.0': {}

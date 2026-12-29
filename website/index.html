@@ -3,18 +3,9 @@
   <head>
     <meta charset="UTF-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-    <meta
-      name="description"
-      content="WorkerOS: a minimal Unix-like OS for browser workers, designed to run real ARM64 programs. In development."
-    />
     <title>WorkerOS: a Unix-like OS for browser workers</title>
-    <!--
-      No-flash theme resolution. The whole site (landing + docs) is theme-aware and
-      driven by the @opentf/web-docs ThemeToggle, which persists a mode to
-      localStorage("theme") = "light" | "dark" | "system" (default "system") and sets
-      data-theme on <html>. Resolve the effective theme here, before first paint, so
-      there's no light/dark flash and the toggle's onMount finds a matching attribute.
-    -->
+    <link rel="icon" href="/icon.svg" type="image/svg+xml" />
+    <!-- Set the theme before the first paint. The navbar toggle stores the choice. -->
     <script>
       try {
         var mode = localStorage.getItem("theme") || "system";
@@ -27,10 +18,9 @@
         document.documentElement.setAttribute("data-theme", "dark");
       }
     </script>
-    <link rel="stylesheet" href="/app/global.css" />
   </head>
   <body>
-    <!-- The OTF Web toolchain mounts the app here and injects the bundle. -->
     <div id="app"></div>
+    <script type="module" src="./entry.js"></script>
   </body>
 </html>

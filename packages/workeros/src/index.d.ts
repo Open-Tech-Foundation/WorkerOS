@@ -5,7 +5,11 @@ export interface BootOptions {
   memory?: string | number;
   /** The most processes and threads at a time. Default 1000. */
   processes?: number;
-  /** Save files in this browser under this name. Without it nothing is kept. */
+  /**
+   * Save files in this browser under this name. Without it nothing is kept.
+   * `boot` fails with code "EBUSY" if another tab uses the name, and "ENOTSUP" if
+   * the browser cannot save files.
+   */
   persist?: string;
   /** Report every system call to `onLog`. */
   trace?: boolean;
@@ -110,5 +114,8 @@ export interface WorkerOS {
 export class WorkerOSError extends Error {
   code?: string;
 }
+
+/** Delete what `persist: name` saved. Shut that system down first. */
+export function deleteSaved(name: string): Promise<void>;
 
 export function boot(options?: BootOptions): Promise<WorkerOS>;
